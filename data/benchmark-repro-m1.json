@@ -1,0 +1,61 @@
+{
+  "stage": "M1 map-size sensitivity (speed), readelf, AFL++QEMU with a 2^18 map, 600 s x 3",
+  "label": "NEW MEASUREMENT",
+  "source": "guest results/m1b.log and results/m1b-speed.json (M1B_DONE 2026-11-22T13:17:19Z), transcribed from a console screenshot 2026-11-22T13:44Z",
+  "attempt_1": {
+    "ids": "m1-readelf-qemu18-r1..3",
+    "status": "BLOCKED: all exit 1 at start, no fuzzing; preserved",
+    "cause": "PROGRAM ABORT afl_fsrv_start (afl-forkserver.c:1116): target map 262144 larger than afl-fuzz's 65536; in QEMU mode AFL++ 4.10c resets the map to compiled MAP_SIZE (afl-fuzz.c:2220-2225) and ignores AFL_MAP_SIZE"
+  },
+  "attempt_2": {
+    "script": "scripts/guest/m1b.sh (f802c220aefc84e7)",
+    "afl_fuzz": "vanilla 4.10c copy, only config.h MAP_SIZE_POW2 16 -> 18, make afl-fuzz, gcc 7.5.0; sha cb41ae1dca11cd58...",
+    "afl_qemu_trace": "c66861fd956f1eac... (MAP_SIZE_POW2 18)",
+    "smoke": "s-m1b-smoke 30 s exit 0, 7993 execs, map 262144",
+    "runs": {
+      "ids": [
+        "m1b-readelf-qemu18-r1",
+        "m1b-readelf-qemu18-r2",
+        "m1b-readelf-qemu18-r3"
+      ],
+      "exit": [
+        0,
+        0,
+        0
+      ],
+      "termination": "natural",
+      "execs_done": [
+        468032,
+        495203,
+        453660
+      ],
+      "whole_run_execs_per_s": [
+        780.1,
+        825.3,
+        756.1
+      ],
+      "last60_execs_per_s": [
+        733.6,
+        755.53,
+        758.74
+      ]
+    }
+  },
+  "comparison": {
+    "P1_AFL++QEMU_2^16_whole_run": [
+      893,
+      770,
+      731
+    ],
+    "P1_SPFuzz++_2^18_whole_run": [
+      313,
+      427,
+      186
+    ],
+    "median_M1": 780.1,
+    "threshold_P1_SPFuzz++_median": 313
+  },
+  "rule": "pre-registered: if median whole-run exec/s stays above 313 the larger map does not explain the P1 speed result",
+  "verdict": "map size does NOT explain the speed gap (median 780 exec/s with a 2^18 map vs 770 with 2^16 in P1)",
+  "caveat": "M1 ran in a later session than P1 (same VM, kernel, binaries except afl-fuzz map size); n = 3"
+}

@@ -1,0 +1,270 @@
+{
+  "stage": "P1 speed",
+  "date": "2026-11-21",
+  "protocol": "SPFuzz++ (archived release binary) vs vanilla AFL++ 4.10c -Q (qemuafl e63c9af193), 600 s, 1 vCPU, one run at a time, -t 1000 -m none, same seeds/argv, fuzzer order alternating per replicate; runner v9 79e42b65; all 18 runs termination natural, exit 0, stability 100%, 0 hangs. Source: guest results/p1.log + results/raw/p1-* (transcribed from screenshots).",
+  "runs": [
+    {
+      "target": "readelf",
+      "fuzzer": "SPFuzz++",
+      "replicate": 1,
+      "execs_done": 187766,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 312.94,
+      "last60_execs_per_s": 347.14,
+      "corpus_count": 8870
+    },
+    {
+      "target": "readelf",
+      "fuzzer": "SPFuzz++",
+      "replicate": 2,
+      "execs_done": 256355,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 427.26,
+      "last60_execs_per_s": 574.03,
+      "corpus_count": 6417
+    },
+    {
+      "target": "readelf",
+      "fuzzer": "SPFuzz++",
+      "replicate": 3,
+      "execs_done": 111611,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 186.02,
+      "last60_execs_per_s": 190.75,
+      "corpus_count": 3437
+    },
+    {
+      "target": "readelf",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 1,
+      "execs_done": 535690,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 892.82,
+      "last60_execs_per_s": 863.9,
+      "corpus_count": 1911
+    },
+    {
+      "target": "readelf",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 2,
+      "execs_done": 461948,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 769.91,
+      "last60_execs_per_s": 191.17,
+      "corpus_count": 1826
+    },
+    {
+      "target": "readelf",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 3,
+      "execs_done": 438581,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 730.97,
+      "last60_execs_per_s": 806.45,
+      "corpus_count": 1786
+    },
+    {
+      "target": "gzip",
+      "fuzzer": "SPFuzz++",
+      "replicate": 1,
+      "execs_done": 108966,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 181.61,
+      "last60_execs_per_s": 180.87,
+      "corpus_count": 70
+    },
+    {
+      "target": "gzip",
+      "fuzzer": "SPFuzz++",
+      "replicate": 2,
+      "execs_done": 107236,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 178.73,
+      "last60_execs_per_s": 146.21,
+      "corpus_count": 81
+    },
+    {
+      "target": "gzip",
+      "fuzzer": "SPFuzz++",
+      "replicate": 3,
+      "execs_done": 128454,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 214.09,
+      "last60_execs_per_s": 279.31,
+      "corpus_count": 63
+    },
+    {
+      "target": "gzip",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 1,
+      "execs_done": 553156,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 921.93,
+      "last60_execs_per_s": 1716.77,
+      "corpus_count": 756
+    },
+    {
+      "target": "gzip",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 2,
+      "execs_done": 866047,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 1443.41,
+      "last60_execs_per_s": 1904.95,
+      "corpus_count": 787
+    },
+    {
+      "target": "gzip",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 3,
+      "execs_done": 409509,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 682.51,
+      "last60_execs_per_s": 424.65,
+      "corpus_count": 772
+    },
+    {
+      "target": "cert-basic",
+      "fuzzer": "SPFuzz++",
+      "replicate": 1,
+      "execs_done": 378975,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 631.62,
+      "last60_execs_per_s": 605.17,
+      "corpus_count": 4226
+    },
+    {
+      "target": "cert-basic",
+      "fuzzer": "SPFuzz++",
+      "replicate": 2,
+      "execs_done": 280184,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 466.97,
+      "last60_execs_per_s": 573.5,
+      "corpus_count": 2062
+    },
+    {
+      "target": "cert-basic",
+      "fuzzer": "SPFuzz++",
+      "replicate": 3,
+      "execs_done": 288636,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 481.06,
+      "last60_execs_per_s": 264.67,
+      "corpus_count": 2055
+    },
+    {
+      "target": "cert-basic",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 1,
+      "execs_done": 516984,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 861.64,
+      "last60_execs_per_s": 848.63,
+      "corpus_count": 95
+    },
+    {
+      "target": "cert-basic",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 2,
+      "execs_done": 576398,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 960.66,
+      "last60_execs_per_s": 968.37,
+      "corpus_count": 88
+    },
+    {
+      "target": "cert-basic",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 3,
+      "execs_done": 570429,
+      "run_time_s": 600.0,
+      "whole_run_execs_per_s": 950.72,
+      "last60_execs_per_s": 953.64,
+      "corpus_count": 93
+    }
+  ],
+  "by_target": {
+    "readelf": {
+      "whole_run": {
+        "median_SPFuzz++": 312.9,
+        "median_AFL++QEMU": 769.9,
+        "ratio_of_medians": 0.406,
+        "paired_ratios": [
+          0.351,
+          0.555,
+          0.254
+        ]
+      },
+      "last60": {
+        "median_SPFuzz++": 347.1,
+        "median_AFL++QEMU": 806.5,
+        "ratio_of_medians": 0.43,
+        "paired_ratios": [
+          0.402,
+          3.003,
+          0.237
+        ]
+      },
+      "paper_table2": {
+        "SPFuzz++": 290,
+        "AFL++QEMU": 78,
+        "ratio": 3.72
+      }
+    },
+    "gzip": {
+      "whole_run": {
+        "median_SPFuzz++": 181.6,
+        "median_AFL++QEMU": 921.9,
+        "ratio_of_medians": 0.197,
+        "paired_ratios": [
+          0.197,
+          0.124,
+          0.314
+        ]
+      },
+      "last60": {
+        "median_SPFuzz++": 180.9,
+        "median_AFL++QEMU": 1716.8,
+        "ratio_of_medians": 0.105,
+        "paired_ratios": [
+          0.105,
+          0.077,
+          0.658
+        ]
+      },
+      "paper_table2": {
+        "SPFuzz++": 196,
+        "AFL++QEMU": 178,
+        "ratio": 1.1
+      }
+    },
+    "cert-basic": {
+      "whole_run": {
+        "median_SPFuzz++": 481.1,
+        "median_AFL++QEMU": 950.7,
+        "ratio_of_medians": 0.506,
+        "paired_ratios": [
+          0.733,
+          0.486,
+          0.506
+        ]
+      },
+      "last60": {
+        "median_SPFuzz++": 573.5,
+        "median_AFL++QEMU": 953.6,
+        "ratio_of_medians": 0.601,
+        "paired_ratios": [
+          0.713,
+          0.592,
+          0.278
+        ]
+      },
+      "paper_table2": {
+        "SPFuzz++": 1154,
+        "AFL++QEMU": 1142,
+        "ratio": 1.01
+      }
+    }
+  }
+}

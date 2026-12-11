@@ -1,0 +1,507 @@
+{
+  "stage": "P2 coverage direction (RQ-C), 1800 s, 3 targets x 3 replicates",
+  "label": "NEW MEASUREMENT",
+  "source": "guest results/cov2.log and results/coverage/p2-cov-summary.json (COV2_DONE 2026-11-22T11:25:31Z), transcribed from a console screenshot 2026-11-22T12:49Z; all runs exit 0 (results/p2.log, P2_ALL_DONE 2026-11-22T11:25:31Z), no sampler cap hit",
+  "metric": "independent gcov branch arcs (not bitmap counts); queue = retained queue at 1800 s; sample = every Nth executed input (readelf, cert-basic N=500; gzip N=1000); union = set union",
+  "rule": "pre-registered: direction holds per target if median SPFuzz++ queue arcs >= median AFL++QEMU; reproduced (reduced) only if all 3 hold",
+  "anomaly": "p2-readelf-qemu-r2 ran only 314923 execs (175/s) vs 1.1M and 1.6M in r1/r3; cause not investigated; kept as is",
+  "seed_arcs": {
+    "readelf": 1079,
+    "gzip": 445,
+    "cert-basic": 1719
+  },
+  "targets": {
+    "readelf": {
+      "values_r1_r3": {
+        "arcs_queue": {
+          "SPFuzz++": [
+            1844,
+            1848,
+            1750
+          ],
+          "AFL++QEMU": [
+            2833,
+            2559,
+            2776
+          ]
+        },
+        "arcs_sample": {
+          "SPFuzz++": [
+            1550,
+            1533,
+            1517
+          ],
+          "AFL++QEMU": [
+            2412,
+            1786,
+            2225
+          ]
+        },
+        "arcs_union": {
+          "SPFuzz++": [
+            1852,
+            1858,
+            1752
+          ],
+          "AFL++QEMU": [
+            2844,
+            2567,
+            2783
+          ]
+        },
+        "execs_done": {
+          "SPFuzz++": [
+            622047,
+            490320,
+            411571
+          ],
+          "AFL++QEMU": [
+            1106980,
+            314923,
+            1640435
+          ]
+        }
+      },
+      "medians": {
+        "arcs_queue": {
+          "SPFuzz++": 1844,
+          "AFL++QEMU": 2776
+        },
+        "arcs_sample": {
+          "SPFuzz++": 1533,
+          "AFL++QEMU": 2225
+        },
+        "arcs_union": {
+          "SPFuzz++": 1852,
+          "AFL++QEMU": 2783
+        },
+        "execs_done": {
+          "SPFuzz++": 490320,
+          "AFL++QEMU": 1106980
+        }
+      },
+      "queue_ratio_spc_over_qemu": 0.664,
+      "paired_spc_ge_qemu_queue": 0,
+      "direction_holds": false
+    },
+    "gzip": {
+      "values_r1_r3": {
+        "arcs_queue": {
+          "SPFuzz++": [
+            447,
+            448,
+            442
+          ],
+          "AFL++QEMU": [
+            725,
+            726,
+            716
+          ]
+        },
+        "arcs_sample": {
+          "SPFuzz++": [
+            348,
+            343,
+            350
+          ],
+          "AFL++QEMU": [
+            708,
+            713,
+            697
+          ]
+        },
+        "arcs_union": {
+          "SPFuzz++": [
+            478,
+            474,
+            479
+          ],
+          "AFL++QEMU": [
+            725,
+            726,
+            716
+          ]
+        },
+        "execs_done": {
+          "SPFuzz++": [
+            362312,
+            294727,
+            335585
+          ],
+          "AFL++QEMU": [
+            2796590,
+            2875408,
+            2672271
+          ]
+        }
+      },
+      "medians": {
+        "arcs_queue": {
+          "SPFuzz++": 447,
+          "AFL++QEMU": 725
+        },
+        "arcs_sample": {
+          "SPFuzz++": 348,
+          "AFL++QEMU": 708
+        },
+        "arcs_union": {
+          "SPFuzz++": 478,
+          "AFL++QEMU": 725
+        },
+        "execs_done": {
+          "SPFuzz++": 335585,
+          "AFL++QEMU": 2796590
+        }
+      },
+      "queue_ratio_spc_over_qemu": 0.617,
+      "paired_spc_ge_qemu_queue": 0,
+      "direction_holds": false
+    },
+    "cert-basic": {
+      "values_r1_r3": {
+        "arcs_queue": {
+          "SPFuzz++": [
+            1766,
+            1848,
+            1860
+          ],
+          "AFL++QEMU": [
+            1856,
+            1823,
+            1794
+          ]
+        },
+        "arcs_sample": {
+          "SPFuzz++": [
+            723,
+            1380,
+            1379
+          ],
+          "AFL++QEMU": [
+            1905,
+            1716,
+            1602
+          ]
+        },
+        "arcs_union": {
+          "SPFuzz++": [
+            1767,
+            1856,
+            1864
+          ],
+          "AFL++QEMU": [
+            1944,
+            1944,
+            1886
+          ]
+        },
+        "execs_done": {
+          "SPFuzz++": [
+            936376,
+            1285795,
+            1182238
+          ],
+          "AFL++QEMU": [
+            1755150,
+            1778009,
+            1720575
+          ]
+        }
+      },
+      "medians": {
+        "arcs_queue": {
+          "SPFuzz++": 1848,
+          "AFL++QEMU": 1823
+        },
+        "arcs_sample": {
+          "SPFuzz++": 1379,
+          "AFL++QEMU": 1716
+        },
+        "arcs_union": {
+          "SPFuzz++": 1856,
+          "AFL++QEMU": 1944
+        },
+        "execs_done": {
+          "SPFuzz++": 1182238,
+          "AFL++QEMU": 1755150
+        }
+      },
+      "queue_ratio_spc_over_qemu": 1.014,
+      "paired_spc_ge_qemu_queue": 2,
+      "direction_holds": true
+    }
+  },
+  "runs": [
+    {
+      "id": "p2-cert-basic-qemu-r1",
+      "target": "cert-basic",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 1,
+      "arcs_queue": 1856,
+      "arcs_sample": 1905,
+      "arcs_union": 1944,
+      "branch_arcs_total": 9441,
+      "execs_done": 1755150,
+      "execs_per_s": 975.1,
+      "samples": 3511,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 1.057
+    },
+    {
+      "id": "p2-cert-basic-qemu-r2",
+      "target": "cert-basic",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 2,
+      "arcs_queue": 1823,
+      "arcs_sample": 1716,
+      "arcs_union": 1944,
+      "branch_arcs_total": 9441,
+      "execs_done": 1778009,
+      "execs_per_s": 987.8,
+      "samples": 3557,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 1.025
+    },
+    {
+      "id": "p2-cert-basic-qemu-r3",
+      "target": "cert-basic",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 3,
+      "arcs_queue": 1794,
+      "arcs_sample": 1602,
+      "arcs_union": 1886,
+      "branch_arcs_total": 9441,
+      "execs_done": 1720575,
+      "execs_per_s": 955.9,
+      "samples": 3442,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 1.043
+    },
+    {
+      "id": "p2-cert-basic-spc-r1",
+      "target": "cert-basic",
+      "fuzzer": "SPFuzz++",
+      "replicate": 1,
+      "arcs_queue": 1766,
+      "arcs_sample": 723,
+      "arcs_union": 1767,
+      "branch_arcs_total": 9441,
+      "execs_done": 936376,
+      "execs_per_s": 520.2,
+      "samples": 1873,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 1.886
+    },
+    {
+      "id": "p2-cert-basic-spc-r2",
+      "target": "cert-basic",
+      "fuzzer": "SPFuzz++",
+      "replicate": 2,
+      "arcs_queue": 1848,
+      "arcs_sample": 1380,
+      "arcs_union": 1856,
+      "branch_arcs_total": 9441,
+      "execs_done": 1285795,
+      "execs_per_s": 714.3,
+      "samples": 2572,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 1.437
+    },
+    {
+      "id": "p2-cert-basic-spc-r3",
+      "target": "cert-basic",
+      "fuzzer": "SPFuzz++",
+      "replicate": 3,
+      "arcs_queue": 1860,
+      "arcs_sample": 1379,
+      "arcs_union": 1864,
+      "branch_arcs_total": 9441,
+      "execs_done": 1182238,
+      "execs_per_s": 656.8,
+      "samples": 2365,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 1.573
+    },
+    {
+      "id": "p2-gzip-qemu-r1",
+      "target": "gzip",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 1,
+      "arcs_queue": 725,
+      "arcs_sample": 708,
+      "arcs_union": 725,
+      "branch_arcs_total": 1837,
+      "execs_done": 2796590,
+      "execs_per_s": 1553.7,
+      "samples": 2797,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 0.259
+    },
+    {
+      "id": "p2-gzip-qemu-r2",
+      "target": "gzip",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 2,
+      "arcs_queue": 726,
+      "arcs_sample": 713,
+      "arcs_union": 726,
+      "branch_arcs_total": 1837,
+      "execs_done": 2875408,
+      "execs_per_s": 1597.4,
+      "samples": 2876,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 0.252
+    },
+    {
+      "id": "p2-gzip-qemu-r3",
+      "target": "gzip",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 3,
+      "arcs_queue": 716,
+      "arcs_sample": 697,
+      "arcs_union": 716,
+      "branch_arcs_total": 1837,
+      "execs_done": 2672271,
+      "execs_per_s": 1484.6,
+      "samples": 2673,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 0.268
+    },
+    {
+      "id": "p2-gzip-spc-r1",
+      "target": "gzip",
+      "fuzzer": "SPFuzz++",
+      "replicate": 1,
+      "arcs_queue": 447,
+      "arcs_sample": 348,
+      "arcs_union": 478,
+      "branch_arcs_total": 1837,
+      "execs_done": 362312,
+      "execs_per_s": 201.3,
+      "samples": 363,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 1.234
+    },
+    {
+      "id": "p2-gzip-spc-r2",
+      "target": "gzip",
+      "fuzzer": "SPFuzz++",
+      "replicate": 2,
+      "arcs_queue": 448,
+      "arcs_sample": 343,
+      "arcs_union": 474,
+      "branch_arcs_total": 1837,
+      "execs_done": 294727,
+      "execs_per_s": 163.7,
+      "samples": 295,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 1.52
+    },
+    {
+      "id": "p2-gzip-spc-r3",
+      "target": "gzip",
+      "fuzzer": "SPFuzz++",
+      "replicate": 3,
+      "arcs_queue": 442,
+      "arcs_sample": 350,
+      "arcs_union": 479,
+      "branch_arcs_total": 1837,
+      "execs_done": 335585,
+      "execs_per_s": 186.4,
+      "samples": 336,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 1.317
+    },
+    {
+      "id": "p2-readelf-qemu-r1",
+      "target": "readelf",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 1,
+      "arcs_queue": 2833,
+      "arcs_sample": 2412,
+      "arcs_union": 2844,
+      "branch_arcs_total": 26354,
+      "execs_done": 1106980,
+      "execs_per_s": 615.0,
+      "samples": 2214,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 2.559
+    },
+    {
+      "id": "p2-readelf-qemu-r2",
+      "target": "readelf",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 2,
+      "arcs_queue": 2559,
+      "arcs_sample": 1786,
+      "arcs_union": 2567,
+      "branch_arcs_total": 26354,
+      "execs_done": 314923,
+      "execs_per_s": 175.0,
+      "samples": 630,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 8.126
+    },
+    {
+      "id": "p2-readelf-qemu-r3",
+      "target": "readelf",
+      "fuzzer": "AFL++QEMU",
+      "replicate": 3,
+      "arcs_queue": 2776,
+      "arcs_sample": 2225,
+      "arcs_union": 2783,
+      "branch_arcs_total": 26354,
+      "execs_done": 1640435,
+      "execs_per_s": 911.4,
+      "samples": 3281,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 1.692
+    },
+    {
+      "id": "p2-readelf-spc-r1",
+      "target": "readelf",
+      "fuzzer": "SPFuzz++",
+      "replicate": 1,
+      "arcs_queue": 1844,
+      "arcs_sample": 1550,
+      "arcs_union": 1852,
+      "branch_arcs_total": 26354,
+      "execs_done": 622047,
+      "execs_per_s": 345.6,
+      "samples": 1245,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 2.964
+    },
+    {
+      "id": "p2-readelf-spc-r2",
+      "target": "readelf",
+      "fuzzer": "SPFuzz++",
+      "replicate": 2,
+      "arcs_queue": 1848,
+      "arcs_sample": 1533,
+      "arcs_union": 1858,
+      "branch_arcs_total": 26354,
+      "execs_done": 490320,
+      "execs_per_s": 272.4,
+      "samples": 981,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 3.769
+    },
+    {
+      "id": "p2-readelf-spc-r3",
+      "target": "readelf",
+      "fuzzer": "SPFuzz++",
+      "replicate": 3,
+      "arcs_queue": 1750,
+      "arcs_sample": 1517,
+      "arcs_union": 1752,
+      "branch_arcs_total": 26354,
+      "execs_done": 411571,
+      "execs_per_s": 228.7,
+      "samples": 824,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 4.252
+    }
+  ],
+  "verdict": "NOT REPRODUCED (reduced protocol): direction holds on cert-basic only"
+}

@@ -1,0 +1,108 @@
+{
+  "stage": "P4 blind floor (RQ-D), readelf, 1800 s x 3",
+  "label": "NEW MEASUREMENT",
+  "source": "guest results/cov2.log and results/coverage/p2-cov-summary.json (COV2_DONE 2026-11-22T11:25:31Z), transcribed from a console screenshot 2026-11-22T12:49Z; all runs exit 0 (results/p2.log, P2_ALL_DONE 2026-11-22T11:25:31Z), no sampler cap hit",
+  "arms": {
+    "SPC": "p2-readelf-spc-r1..3 (released SPFuzz++)",
+    "blind": "p4-readelf-blind-r1..3 (SPFuzz++ built as A3; keeps no new inputs)"
+  },
+  "rule": "pre-registered primary: sample arcs (same N=500); guidance shown if median SPC > median A3 AND SPC > A3 in >= 2 of 3 replicate pairs",
+  "primary_sample_arcs": {
+    "SPC": [
+      1550,
+      1533,
+      1517
+    ],
+    "blind": [
+      1541,
+      1555,
+      1520
+    ],
+    "median_SPC": 1533,
+    "median_blind": 1541,
+    "pairs_SPC_gt_blind": 1
+  },
+  "secondary_union_arcs": {
+    "SPC": [
+      1852,
+      1858,
+      1752
+    ],
+    "blind": [
+      1541,
+      1555,
+      1520
+    ]
+  },
+  "execs_done": {
+    "SPC": [
+      622047,
+      490320,
+      411571
+    ],
+    "blind": [
+      1396341,
+      1371200,
+      1372545
+    ]
+  },
+  "blind_queue_arcs": [
+    1080,
+    1080,
+    1080
+  ],
+  "seed_arcs": 1079,
+  "verdict": "C3 guidance NOT SHOWN (pre-registered primary)",
+  "caveats": [
+    "blind ran ~2.8x more executions (no queue growth, no calibration), so its every-500th sample holds ~2.8x more inputs",
+    "union favours SPC by construction: SPC keeps every input that gave new SPC feedback, blind keeps none, so blind executed coverage beyond its sample is unobserved",
+    "the 1-in-500 sample misses rare inputs: SPC sample (1533) is far below SPC queue (1844), so the primary measure is insensitive"
+  ],
+  "runs": [
+    {
+      "id": "p4-readelf-blind-r1",
+      "target": "readelf",
+      "fuzzer": "SPFuzz++/A3",
+      "replicate": 1,
+      "arcs_queue": 1080,
+      "arcs_sample": 1541,
+      "arcs_union": 1541,
+      "branch_arcs_total": 26354,
+      "execs_done": 1396341,
+      "execs_per_s": 775.7,
+      "samples": 2793,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 0.773
+    },
+    {
+      "id": "p4-readelf-blind-r2",
+      "target": "readelf",
+      "fuzzer": "SPFuzz++/A3",
+      "replicate": 2,
+      "arcs_queue": 1080,
+      "arcs_sample": 1555,
+      "arcs_union": 1555,
+      "branch_arcs_total": 26354,
+      "execs_done": 1371200,
+      "execs_per_s": 761.8,
+      "samples": 2743,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 0.788
+    },
+    {
+      "id": "p4-readelf-blind-r3",
+      "target": "readelf",
+      "fuzzer": "SPFuzz++/A3",
+      "replicate": 3,
+      "arcs_queue": 1080,
+      "arcs_sample": 1520,
+      "arcs_union": 1520,
+      "branch_arcs_total": 26354,
+      "execs_done": 1372545,
+      "execs_per_s": 762.5,
+      "samples": 2746,
+      "sampler_capped": false,
+      "arcs_queue_per_1000_execs": 0.787
+    }
+  ]
+}
