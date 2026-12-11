@@ -29,10 +29,10 @@ each next to the value in the report, and exits with status 1 if any disagree.
 
 | Report | Result | Record | Recomputed by `recompute.py` |
 |---|---|---|---|
-| Table 2, Figure 4 | Speed medians, ratios, per-pair ranges, final-minute rates | `benchmark-repro-p1.json` | yes |
+| Table 2, Section 2.3 | Speed medians, ratios, per-pair ranges, final-minute rates | `benchmark-repro-p1.json` | yes |
 | Section 2.3 | QEMU with the release's 256 KiB map: 780 exec/s | `benchmark-repro-m1.json` (attempt 1 failed and is kept) | yes |
-| Table 2, Figure 5a-c | Thirty-minute coverage, seed baselines, arcs per 1000 executions | `benchmark-repro-p2.json` | yes |
-| Figure 5d | Release against its blind version | `benchmark-repro-p4.json` | yes |
+| Table 2, Section 2.3 | Thirty-minute coverage, run-by-run comparison, seed baselines, arcs per 1000 executions | `benchmark-repro-p2.json` | yes |
+| Section 2.3, "Does the signal guide better than no signal?" | Release against its blind version, executions per run | `benchmark-repro-p4.json` | yes |
 | Section 2.3 | 40 one-minute runs, Spearman 0.91; full-trace-only build keeps nothing | `pilot-all-readelf.json` | yes |
 | Section 2.3 | No variant differs once executions are accounted for (p 0.28 to 0.96) | `pilot-all-readelf-stats.json`, `docs/reproduction-scorecard.md` | no, recorded only |
 | Section 2.3, "Repeatable, but coarse" | Identical feedback for 125/22/32 seeds; 52/2/5 distinct bitmaps | `docs/benchmark-preflight-20261121.md` (P3 table), screenshots in `runs-20261121/console` | no, recorded only |
