@@ -1,0 +1,5 @@
+clear
+H=$HOME/spfuzz-research; Q=$H/src/aflpp-4.10c-qemu
+mkdir -p $Q && cp /mnt/iso/* $Q/ && cd $Q && sha256sum -c SHA256SUMS && cd $H
+ldd $Q/afl-qemu-trace | grep -c 'not found'; ldd $Q/afl-qemu-trace | grep -E 'glib|gmodule|pcre' | tr -s ' ' | cut -c1-70
+bash $H/scripts/p3.sh > $H/results/p3.log 2>&1; cat $H/results/p3.log | cut -c1-240

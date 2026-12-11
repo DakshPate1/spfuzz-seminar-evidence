@@ -1,0 +1,1 @@
+clear; W=results/bench1/v2-intermediate/SEEDS; ls $W/gcov-work | head -n 3; ls -la $W/gcov-work/obj-readelf | head; head -n 12 $W/gcov-log.txt; gcov --version | head -n 1

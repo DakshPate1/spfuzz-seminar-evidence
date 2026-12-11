@@ -1,0 +1,37 @@
+# Reproduction scorecard: SPFuzz (USENIX Security 2025) vs. our reduced experiments (2026-11-20)
+
+Paper: Xiao et al., "Robust, Efficient, and Widely Available Greybox Fuzzing for COTS Binaries with System Call Pattern Feedback".
+Paper text read from the official PDF (sha256 b47ef1a90eeeb9a77254c39ff4495c12ce9810d2f3b00937af97d0cfff178728, downloaded from usenix.org, NOT
+authenticated against a published checksum). Section/figure references below are to that PDF.
+Our protocol: archived VM artifact (SPFuzz++ + NoDrop, Ubuntu 18.04, kernel 4.15.0-187) in an isolated VirtualBox VM (2 vCPU), readelf (Ubuntu 2.30)
+and cert-basic, 60 s campaigns, retained-queue gcov replay (same method class as the paper's section 6.3), n = 8 per condition on readelf.
+Labels: REPRODUCED = comparable result under our reduced protocol; NOT REPRODUCED = we tested it and the result differs; NOT TESTABLE = the released code
+cannot express the claim; NOT TESTED = out of scope/budget; NO CLAIM = observation only.
+
+| # | Paper claim | Where | Status | Our evidence |
+|---|---|---|---|---|
+| C1 | Feedback is stable: identical inputs give identical syscall traces/SPC (100%) | 6.6 | REPRODUCED (reduced) | readelf: 125/125 seeds, 7/7 identical dry-run traces; per-variant bitmap probe 5 seeds x 8 repeats identical; 2026-11-21 P3: every seed x 8 repeats identical on readelf 125/125, gzip 22/22, cert-basic 32/32 |
+| C2 | Different inputs give different traces (non-zero edit distance) | 6.6 | NOT REPRODUCED for the release | names-only traces: 54 distinct traces among 125 readelf seeds (52 distinct window maps); 5 distinct among 32 cert-basic seeds; P3: gzip 22 seeds -> 2 distinct maps |
+| C3 | SPC alone can guide fuzzing to new code without instrumentation | 6.3 | PARTLY REPRODUCED (selection, not guidance) | readelf 60 s: median +450 branch arcs over the seeds (1079 -> 1529 of 26,354) from the RETAINED queue. Untraced controls +0, but they ran only 375 executions (seed calibration; empty-map busy loop) and the replay counts only retained inputs, so +0 holds by construction. Released full-trace-only variant (A3) ran ~40,000 executions/run and retained none (+1 = replay noise). Supports "SPC selects and keeps inputs that reach new code"; "guides better than blind mutation": P4 2026-11-22 (readelf 1800 s x 3, SPFuzz++ vs itself built blind as A3, every 500th executed input replayed): sample arcs SPC 1550/1533/1517 vs blind 1541/1555/1520, SPC ahead in 1/3 pairs -> guidance NOT SHOWN (pre-registered primary). Secondary union (queue + sample) favours SPC 3/3 (~1850 vs ~1540) but is biased toward SPC by construction; blind ran ~2.8x more executions. See docs/benchmark-reproduction.md |
+| C4 | SPFuzz(++) matches instrumented fuzzers' coverage and beats QEMU-based ones in speed | 6.3, Table 2 | SPEED AND COVERAGE vs QEMU NOT REPRODUCED (reduced); instrumented baselines NOT TESTED | P1 2026-11-21, SPFuzz++ vs AFL++QEMU (both AFL++ 4.10c), 600 s x 3, 1 vCPU VM: whole-run exec/s ratio SPFuzz++/QEMU readelf 0.41, gzip 0.20, cert-basic 0.51 (paper 3.72, 1.10, 1.01); QEMU faster in 9/9 pairs. M1 2026-11-22: AFL++QEMU with the same 2^18 map as SPFuzz++ ran 780 exec/s (median; P1 2^16: 770), so the map size does not explain the gap. P2 2026-11-22, 1800 s x 3, retained-queue gcov branch arcs, median SPFuzz++/QEMU: readelf 1844/2776 (0.66), gzip 447/725 (0.62), cert-basic 1848/1823 (1.01); direction holds on cert-basic only -> NOT REPRODUCED (pre-registered rule needs all 3). See docs/benchmark-reproduction.md |
+| C5 | Combined SPC (theta U 2theta U full) beats each single component (up to 238% / 243% / 2641%) | 6.7, Fig. 3 | NOT TESTABLE as stated | release has no 2theta window; full-trace as released carries 1 bit. What we can say (n=8): full-as-released alone is blind (p=0.0002 vs base); window-only, base, corrected variants are statistically indistinguishable at 60 s |
+| C6 | Without parameters, cert-basic finds no new paths in the initial round | 6.7, Table 3 | NOT REPRODUCED with the released binaries | 5/5 runs, queue 32 -> 114/186/188/423/181 within cycle 0. Pre-flight 2026-11-21: all new entries carry +cov (82/82, 154/154, 156/156, 391/391, 149/149), so growth is new bitmap cells, not hit-count changes; remaining caveats: paper's metric is new SPCs; paper may have used a different build |
+| C7 | Parameter selection speeds fuzzing up to 45x vs recording all parameters | 6.7, Table 7 (GitHub) | NOT TESTABLE | release records no parameters (names only); SPFuzz (AFL 2.57b) can record ALL parameters with make lsh=1 (lsh.py, nearpy), but has no selection/pruning, and nearpy is not installed in the VM |
+| C8 | theta is found by an automatic doubling search over seed pairs | 4.1 | RAN ELSEWHERE, ABSENT FROM BOTH RELEASES | fixed window GRAMS_N/2 = 64 events compiled in; no search code located; paper 6.7 also mentions "prompting with LLMs": nothing in the release; GitHub Table 11 reports the time to reach theta per target (readelf 136 s, gzip 187 s, cert-basic 98 s), so the search ran in the authors' setup; SPFuzz also has a fixed GRAMS_N 128 |
+| C9 | Bug finding / crashes in 24 h | 6.4, Table 1 | NOT TESTED | readelf runs: 0 saved crashes in 60 s; not evidence either way |
+| C10 | Headline numbers: 24 h x 10 rounds, Mann-Whitney p<0.05 | 6.3, Tables 1,2,4 | NOT REPRODUCED (scale) | 60 s x 8, one target; exact Mann-Whitney used only as exploratory |
+
+Naming: ablation A1 = W64 and A2 = W128 (fixed 64- and 128-event windows; not the paper's per-program theta / 2theta). See docs/ablation-switches.md.
+
+## What our measurements add (not claimed by the paper)
+- Pre-flight 2026-11-21: AFL++ has_new_bits scans only real_map_size bytes, so the out-of-bounds cell is never examined; only bitmap[0] carries the full-trace bit. SPFuzz (AFL 2.57b) has the same `&= MAP_SIZE` mask. See docs/benchmark-preflight-20261121.md.
+- The released full-trace feedback is `hash & MAP_SIZE` with MAP_SIZE = 2^18: only index 0 or 262144 (one byte past the map), 1 bit; 32/125 readelf seeds write out of bounds.
+  Corrected-mask variants were built and validated as additive components (125/125 seeds) but are our modification, not the release.
+- 59/125 readelf seeds have < 64 syscall events, so the window feedback is empty for them.
+- Coverage tracks executions (pooled Spearman 0.91, 40 runs); after accounting for ln(executions) no feedback variant differs from base (p 0.28-0.96).
+- The release's stop-signal handler kills the user's whole session when no child is alive (afl_states_stop unguarded kill): demonstrated twice.
+
+## Defensible one-sentence conclusion
+In a reduced, isolated reproduction we confirmed that syscall-pattern feedback is stable (readelf, gzip, cert-basic) and keeps inputs that reach new code without instrumentation, but on the paper's own benchmarks the released SPFuzz++ was slower than same-generation AFL++QEMU (2-5x, not explained by its larger map) and reached fewer branch arcs on two of three targets in 30-minute runs, syscall feedback did not measurably beat a blind build of itself on readelf, the release does not implement the paper's parameters, theta search, 2theta window or a working full-trace component, and its cert-basic "no new paths without parameters" claim did not reproduce.
+
+Tally (2026-11-22): 1 reproduced (C1), 1 partly (C3: selection yes, guidance over blind not shown), 4 not reproduced (C2, C4 speed and coverage vs QEMU, C6, C10 scale), 3 not testable or absent from the release (C5, C7, C8), 1 not tested (C9; C4 instrumented baselines).

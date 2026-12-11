@@ -1,0 +1,88 @@
+{
+  "stage": "C0 P1 retained-queue coverage replay (no new fuzzing)",
+  "label": "NEW MEASUREMENT",
+  "source": "guest results/cov1.log and results/coverage/p1-cov-summary.json, transcribed from console screenshots 2026-11-22T08:33Z; COV1_DONE 2026-11-22T00:47:05Z",
+  "tool": "gcov_replay.py v2.1 + cov_summary.py (2b000599); covargs.sh 15253692",
+  "metric": "independent gcov branch arcs taken by the retained queue at 600 s (not bitmap counts); seeds = arcs of the seed corpus alone",
+  "caveat": "retained queue only; SPFuzz++ retains far more entries on readelf/cert-basic, which biases this measure IN ITS FAVOUR; 600 s runs",
+  "targets": {
+    "readelf": {
+      "branch_arcs_total": 26354,
+      "seed_arcs": 1079,
+      "arcs_queue": {
+        "AFL++QEMU": [
+          2725,
+          2564,
+          2609
+        ],
+        "SPFuzz++": [
+          1762,
+          1796,
+          1743
+        ]
+      },
+      "median": {
+        "AFL++QEMU": 2609,
+        "SPFuzz++": 1762
+      },
+      "ratio_spc_over_qemu": 0.675,
+      "paired_spc_ge_qemu": 0
+    },
+    "gzip": {
+      "branch_arcs_total": 1837,
+      "seed_arcs": 445,
+      "arcs_queue": {
+        "AFL++QEMU": [
+          711,
+          710,
+          722
+        ],
+        "SPFuzz++": [
+          432,
+          446,
+          446
+        ]
+      },
+      "median": {
+        "AFL++QEMU": 711,
+        "SPFuzz++": 446
+      },
+      "ratio_spc_over_qemu": 0.627,
+      "paired_spc_ge_qemu": 0
+    },
+    "cert-basic": {
+      "branch_arcs_total": 9441,
+      "seed_arcs": 1719,
+      "arcs_queue": {
+        "AFL++QEMU": [
+          1845,
+          1792,
+          1831
+        ],
+        "SPFuzz++": [
+          1753,
+          1751,
+          1855
+        ]
+      },
+      "median": {
+        "AFL++QEMU": 1831,
+        "SPFuzz++": 1753
+      },
+      "ratio_spc_over_qemu": 0.957,
+      "paired_spc_ge_qemu": 1
+    }
+  },
+  "execs_done_readelf": {
+    "AFL++QEMU": [
+      535690,
+      461948,
+      438581
+    ],
+    "SPFuzz++": [
+      187766,
+      256355,
+      111611
+    ]
+  }
+}

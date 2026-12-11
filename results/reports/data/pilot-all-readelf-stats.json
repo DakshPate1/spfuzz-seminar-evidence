@@ -1,0 +1,110 @@
+{
+  "by_condition": {
+    "A0c": {
+      "n": 8,
+      "median": 1543.0,
+      "mean": 1553.4,
+      "sd": 68.9,
+      "min": 1475,
+      "max": 1680,
+      "median_gain_over_seeds": 464.0
+    },
+    "A1": {
+      "n": 8,
+      "median": 1539.5,
+      "mean": 1525,
+      "sd": 97.3,
+      "min": 1405,
+      "max": 1685,
+      "median_gain_over_seeds": 460.5
+    },
+    "A2": {
+      "n": 8,
+      "median": 1440.5,
+      "mean": 1456.6,
+      "sd": 71.9,
+      "min": 1364,
+      "max": 1593,
+      "median_gain_over_seeds": 361.5
+    },
+    "A3": {
+      "n": 8,
+      "median": 1080.0,
+      "mean": 1080,
+      "sd": 0.0,
+      "min": 1080,
+      "max": 1080,
+      "median_gain_over_seeds": 1.0
+    },
+    "A3c": {
+      "n": 8,
+      "median": 1642.0,
+      "mean": 1614.5,
+      "sd": 81.7,
+      "min": 1458,
+      "max": 1695,
+      "median_gain_over_seeds": 563.0
+    },
+    "base": {
+      "n": 8,
+      "median": 1529.0,
+      "mean": 1535.1,
+      "sd": 118.9,
+      "min": 1365,
+      "max": 1672,
+      "median_gain_over_seeds": 450.0
+    }
+  },
+  "versus": {
+    "A0c": {
+      "median_diff_vs_base": 14.0,
+      "bootstrap95": [
+        -136.5,
+        143.0
+      ],
+      "A12": 0.562,
+      "mwu_exact_p": 0.7209,
+      "holm_p": 1.0
+    },
+    "A1": {
+      "median_diff_vs_base": 10.5,
+      "bootstrap95": [
+        -182.0,
+        128.5
+      ],
+      "A12": 0.461,
+      "mwu_exact_p": 0.8196,
+      "holm_p": 1.0
+    },
+    "A2": {
+      "median_diff_vs_base": -88.5,
+      "bootstrap95": [
+        -221.5,
+        39.5
+      ],
+      "A12": 0.297,
+      "mwu_exact_p": 0.1949,
+      "holm_p": 0.6421
+    },
+    "A3": {
+      "median_diff_vs_base": -449.0,
+      "bootstrap95": [
+        -577.0,
+        -341.0
+      ],
+      "A12": 0.0,
+      "mwu_exact_p": 0.0002,
+      "holm_p": 0.0008
+    },
+    "A3c": {
+      "median_diff_vs_base": 113.0,
+      "bootstrap95": [
+        -55.0,
+        225.0
+      ],
+      "A12": 0.719,
+      "mwu_exact_p": 0.1605,
+      "holm_p": 0.6421
+    }
+  }
+}

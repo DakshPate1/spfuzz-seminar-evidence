@@ -1,0 +1,1279 @@
+clear
+set +H
+cd ~/spfuzz-research
+cp -n scripts/experiments/run.py scripts/experiments/run.py.v9-79e42b65; cp -n scripts/derive_config.py scripts/derive_config.py.v5-2c2d42ec; cp -n scripts/analysis/gcov_replay.py scripts/analysis/gcov_replay.py.v2-a774ebb7
+cat > scripts/experiments/run.py <<'ZZEOF'
+#!/usr/bin/env python3
+"""Single bounded local campaign. JSON is used as a dependency-free YAML subset."""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import signal
+import subprocess
+import threading
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+# afl-fuzz is started with -V <seconds>, but AFL++ only checks that deadline between queue entries, so a slow run
+# can overrun it. NEVER send SIGINT/SIGTERM to this fuzzer: its stop handler (afl_states_stop) kills child_pid
+# unconditionally (observed: whole guest login session and the runner killed). After this grace period the
+# fallback is SIGKILL of the fuzzer's own process group, which skips the handler. The manifest records it.
+GRACE_S = 15
+PROVENANCE_VALUES = ('archived-vm-binary', 'rebuilt-from-archived-source')
+# Ablation variants of the SPC feedback (docs/ablation-switches.md): id -> compile-time defines. A variant label is only
+# accepted together with a binary whose hash is recorded for exactly these defines in <guest_root>/bin/variants.txt.
+VARIANTS = {'original': '', 'A1': '-DSPC_USE_FULL=0', 'A2': '-DGRAMS_N=256 -DSPC_USE_FULL=0',
+            'A3': '-DSPC_USE_WINDOW=0', 'A0c': '-DSPC_USE_FULL=2', 'A3c': '-DSPC_USE_WINDOW=0 -DSPC_USE_FULL=2'}
+# v9 (2026-11-21): same-generation emulation baseline for the paper's Table 2 (SPFuzz++ vs AFL++QEMU). Vanilla AFL++ 4.10c built
+# from the v4.10c tag in the guest; afl-qemu-trace (qemuafl e63c9af193) must sit beside afl-fuzz with the configured hash.
+AFLPP_410C_COMMIT = '775861ea94d00672c9e868db329073afd699b994'
+IMPLEMENTATIONS = ('SPFuzz', 'SPFuzz++', 'AFL++QEMU')
+# Duration guard: 120 s unless the config names a budget the operator approved; each entry is the approved maximum.
+MAX_SECONDS = 120
+APPROVED_DURATIONS = {'P1-speed-2026-11-21': 600,
+                      # v10 (2026-11-22), approved by the operator in chat: M1 map-size check, P2 coverage, P4 blind baseline.
+                      'M1-mapsize-2026-11-22': 600, 'P2-coverage-2026-11-22': 1800, 'P4-blind-2026-11-22': 1800}
+# v10: optional executed-input sampler (scripts/guest/exec_sampler.c, an AFL++ custom-mutator library that only implements
+# post_process and never changes an input). Config 'sampler': {library, sha256, every, max_mb}; the runner sets
+# AFL_CUSTOM_MUTATOR_LIBRARY and SPFUZZ_SAMPLE_{DIR,EVERY,MAX_MB} and creates <output>/samples.
+SAMPLER_KEYS = ('library', 'sha256', 'every', 'max_mb')
+# v10: optional AFL_MAP_SIZE for the AFL++QEMU baseline only (M1: 2^18 = SPFuzz++'s map, needs an afl-qemu-trace built for it).
+ALLOWED_MAP_SIZES = (1 << 18,)
+# A degenerate variant (observed: untraced control, empty feedback map) made AFL++ print ~60 MB/s, 3.7-4.7 GB per minute.
+# console.log keeps the first CONSOLE_CAP bytes; console-tail.log keeps the last TAIL_BYTES; the manifest records the total.
+CONSOLE_CAP = 64 * 1024**2
+TAIL_BYTES = 1024**2
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def corpus_digest(path):
+    base = Path(path)
+    entries = []
+    for p in sorted(base.rglob('*')):
+        if p.is_symlink():
+            raise ValueError('symlink in corpus')
+        if p.is_file():
+            entries.append([p.relative_to(base).as_posix(), digest(p)])
+    if not entries:
+        raise ValueError('empty corpus')
+    return hashlib.sha256(json.dumps(entries, separators=(',', ':')).encode()).hexdigest()
+
+
+def contained(path, base):
+    resolved = Path(path).resolve()
+    resolved.relative_to(Path(base).resolve())
+    return resolved
+
+
+def validate(c):
+    required = ('id', 'question', 'benchmark', 'target', 'target_sha256', 'argv',
+                'fuzzer', 'fuzzer_sha256', 'fuzzer_commit', 'implementation', 'variant',
+                'seeds', 'corpus_sha256', 'replicate', 'random_seed', 'timeout_ms',
+                'memory_mb', 'cpu', 'seconds', 'snapshot', 'image_sha256', 'kernel',
+                'nodrop_sha256', 'environment', 'output', 'guest_root', 'disk_reserve_mb')
+    if any(k not in c for k in required):
+        raise ValueError('missing required fields')
+    if not re.fullmatch(r'[a-zA-Z0-9_-]+', c['id']):
+        raise ValueError('invalid experiment id')
+    approval = c.get('duration_approval')
+    if approval is not None and approval not in APPROVED_DURATIONS:
+        raise ValueError('unknown duration approval')
+    max_seconds = APPROVED_DURATIONS.get(approval, MAX_SECONDS)
+    for key, lower, upper in [('seconds', 1, max_seconds), ('timeout_ms', 1, 10000),
+                              ('cpu', 0, 1023), ('replicate', 1, 1000), ('disk_reserve_mb', 256, 102400)]:
+        if type(c[key]) is not int or not lower <= c[key] <= upper:
+            raise ValueError('invalid ' + key)
+    if c['memory_mb'] is not None and (type(c['memory_mb']) is not int or c['memory_mb'] < 1):
+        raise ValueError('invalid target memory limit')
+    if c['implementation'] not in IMPLEMENTATIONS:
+        raise ValueError('unknown implementation')
+    if (c['implementation'] == 'AFL++QEMU') != (c['variant'] == 'qemu'):
+        raise ValueError('variant qemu belongs to implementation AFL++QEMU only')
+    if c['implementation'] == 'AFL++QEMU':
+        if c['fuzzer_commit'] != AFLPP_410C_COMMIT:
+            raise ValueError('AFL++QEMU must be vanilla AFL++ 4.10c (commit %s)' % AFLPP_410C_COMMIT)
+        if not re.fullmatch('[0-9a-f]{64}', str(c.get('qemu_trace_sha256'))):
+            raise ValueError('AFL++QEMU needs qemu_trace_sha256')
+        if Path(c['target']).name == 'toTest':
+            raise ValueError('AFL++QEMU target must not be named toTest (NoDrop would trace it)')
+    elif Path(c['target']).name != 'toTest':
+        raise ValueError('SPC targets must be named toTest so NoDrop traces them')
+    if c['variant'] != 'qemu' and c['variant'] not in VARIANTS:
+        raise ValueError('unknown variant: only integrated and validated ablations are accepted')
+    if c['variant'] not in ('original', 'qemu'):
+        if c.get('fuzzer_provenance') != 'rebuilt-from-archived-source' or c.get('variant_defines') != VARIANTS[c['variant']]:
+            raise ValueError('ablation variant needs fuzzer_provenance=rebuilt-from-archived-source and its exact variant_defines')
+    if c['random_seed'] is not None:
+        raise ValueError('random-seed control not verified for this checkout')
+    if not isinstance(c['argv'], list) or c['argv'].count('@@') != 1:
+        raise ValueError('only reviewed local file delivery is supported')
+    for arg in c['argv']:
+        if not isinstance(arg, str) or '\x00' in arg or '://' in arg or arg.startswith(('/', '\\')) or '..' in arg.split('/'):
+            raise ValueError('unsafe target argument')
+    if c['environment'] != {'AFL_SKIP_BIN_CHECK': '1'}:
+        raise ValueError('environment must match the reviewed baseline')
+    sampler = c.get('sampler')
+    if sampler is not None:
+        if not isinstance(sampler, dict) or sorted(sampler) != sorted(SAMPLER_KEYS):
+            raise ValueError('sampler needs exactly ' + str(SAMPLER_KEYS))
+        if not Path(sampler['library']).is_absolute():
+            raise ValueError('sampler library must be absolute')
+        contained(sampler['library'], c['guest_root'])
+        if not re.fullmatch('[0-9a-f]{64}', str(sampler['sha256'])):
+            raise ValueError('sampler needs its sha256')
+        for key, upper in (('every', 10 ** 6), ('max_mb', 4096)):
+            if type(sampler[key]) is not int or not 1 <= sampler[key] <= upper:
+                raise ValueError('invalid sampler ' + key)
+    if c.get('map_size') is not None:
+        if c['implementation'] != 'AFL++QEMU' or c['map_size'] not in ALLOWED_MAP_SIZES:
+            raise ValueError('map_size is only for the AFL++QEMU baseline, value in ' + str(ALLOWED_MAP_SIZES))
+    if not Path(c['guest_root']).is_absolute() or Path(c['guest_root']) == Path('/'):
+        raise ValueError('invalid guest root')
+    for key in ('target', 'fuzzer', 'seeds', 'output'):
+        if not Path(c[key]).is_absolute():
+            raise ValueError(key + ' must be absolute')
+        contained(c[key], c['guest_root'])
+    return c
+
+
+def stats(path):
+    result = {}
+    for line in Path(path).read_text(errors='replace').splitlines():
+        key, sep, value = line.partition(':')
+        if sep:
+            result[key.strip()] = value.strip()
+    return result
+
+
+def fuzzer_identity_errors(c):
+    """A Git build needs a full SHA. An archived VM binary has no Git revision: it must say so
+    explicitly (fuzzer_commit null + fuzzer_provenance) and stays identified by fuzzer_sha256 and image_sha256.
+    A rebuild from the archived source tree is a different binary and must say so."""
+    if c['fuzzer_commit'] is None:
+        if c.get('fuzzer_provenance') in PROVENANCE_VALUES:
+            return []
+        return ['unresolved identity: fuzzer_commit null without a fuzzer_provenance in ' + str(PROVENANCE_VALUES)]
+    if isinstance(c['fuzzer_commit'], str) and re.fullmatch('[0-9a-f]{40}', c['fuzzer_commit']):
+        return []
+    return ['unresolved identity: fuzzer_commit']
+
+
+def variant_errors(c):
+    """Tie the variant label to the binary: <guest_root>/bin/variants.txt has lines id|defines|sha256 written by the build."""
+    if c['variant'] == 'qemu':
+        trace = Path(c['fuzzer']).parent / 'afl-qemu-trace'
+        if not trace.is_file():
+            return ['afl-qemu-trace missing beside the fuzzer']
+        return [] if digest(trace) == c['qemu_trace_sha256'] else ['afl-qemu-trace hash mismatch']
+    if c['variant'] == 'original' and c.get('fuzzer_provenance') != 'rebuilt-from-archived-source':
+        return []
+    wanted = 'base' if c['variant'] == 'original' else c['variant']
+    table = read_text(Path(c['guest_root']) / 'bin' / 'variants.txt')
+    if table is None:
+        return ['variant table bin/variants.txt missing']
+    for line in table.splitlines():
+        parts = line.split('|')
+        if len(parts) == 3 and parts[0] == wanted:
+            if parts[1] != VARIANTS[c['variant']]:
+                return ['variants.txt defines for %s differ from the runner table' % wanted]
+            if parts[2] != c['fuzzer_sha256']:
+                return ['fuzzer_sha256 does not match the binary built for variant ' + wanted]
+            return []
+    return ['variant ' + wanted + ' not found in bin/variants.txt']
+
+
+def attested_keys(c):
+    """The guest attestation describes the SPC fuzzer; the AFL++QEMU baseline is identified by its pinned commit and hashes instead."""
+    keys = ('snapshot', 'image_sha256', 'kernel', 'nodrop_sha256')
+    return keys if c['implementation'] == 'AFL++QEMU' else keys + ('fuzzer_commit',)
+
+
+def preflight(c):
+    errors = []
+    def check(ok, message):
+        if not ok:
+            errors.append(message)
+    check(platform.machine() == 'x86_64', 'require x86-64 guest')
+    check(os.geteuid() != 0, 'run fuzzer unprivileged')
+    check(platform.release() == c['kernel'], 'guest kernel does not match configuration')
+    virt = subprocess.run(['systemd-detect-virt', '--vm'], stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout.decode().strip() if shutil.which('systemd-detect-virt') else ''
+    check(virt in ('oracle', 'kvm', 'qemu', 'vmware'), 'no supported VM detected; containers refused')
+    check(Path('/sys/module/nodrop').is_dir(), 'NoDrop is not loaded')
+    check(c['cpu'] in os.sched_getaffinity(0), 'configured CPU unavailable')
+    check(shutil.which('taskset'), 'taskset missing')
+    root = Path(c['guest_root'])
+    check(root.is_dir(), 'reviewed guest root missing')
+    check(root.resolve() == ROOT, 'run from the workspace installed inside the reviewed guest root')
+    if root.is_dir():
+        check(shutil.disk_usage(str(root)).free >= c['disk_reserve_mb'] * 1024**2, 'disk reserve unavailable')
+    attestation = root / 'environment/guest/local.json'
+    try:
+        a = json.loads(attestation.read_text())
+        check(a['machine_id'] == Path('/etc/machine-id').read_text().strip(), 'guest identity mismatch')
+        for key in attested_keys(c):
+            check(a[key] == c[key] and 'REPLACE' not in str(a[key]), 'unverified guest attestation: ' + key)
+        for key in ('network_isolated', 'no_writable_shares', 'snapshot_exists', 'commands_reviewed', 'target_license_permits_testing'):
+            check(a.get(key) is True, 'operator review required: ' + key)
+        check(digest(a['nodrop_module_file']) == c['nodrop_sha256'], 'NoDrop module file hash mismatch')
+    except (OSError, KeyError, ValueError) as exc:
+        errors.append('guest attestation unavailable/invalid: ' + str(exc))
+    if c.get('sampler'):
+        library = Path(c['sampler']['library'])
+        check(library.is_file() and digest(library) == c['sampler']['sha256'], 'sampler library missing or hash mismatch')
+    for name in ('target', 'fuzzer'):
+        p = Path(c[name])
+        check(p.is_file() and os.access(str(p), os.X_OK), name + ' missing/not executable')
+        if p.is_file():
+            check(digest(p) == c[name + '_sha256'], name + ' hash mismatch')
+    for key, length in [('target_sha256', 64), ('fuzzer_sha256', 64), ('corpus_sha256', 64),
+                        ('image_sha256', 64), ('nodrop_sha256', 64)]:
+        check(bool(re.fullmatch('[0-9a-f]{' + str(length) + '}', c[key])), 'unresolved identity: ' + key)
+    errors.extend(fuzzer_identity_errors(c))
+    errors.extend(variant_errors(c))
+    try:
+        check(corpus_digest(c['seeds']) == c['corpus_sha256'], 'seed corpus hash mismatch')
+    except (OSError, ValueError) as exc:
+        errors.append('invalid corpus: ' + str(exc))
+    check(not Path(c['output']).exists(), 'output already exists; choose a new ID/directory')
+    return errors
+
+
+def command(c):
+    mode = ['-Q'] if c['implementation'] == 'AFL++QEMU' else []
+    return ['taskset', '-c', str(c['cpu']), c['fuzzer']] + mode + ['-t', str(c['timeout_ms']),
+            '-m', 'none' if c['memory_mb'] is None else str(c['memory_mb']),
+            '-V', str(c['seconds']),
+            '-i', c['seeds'], '-o', str(Path(c['output']) / 'afl'), '--', c['target']] + c['argv']
+
+
+def run_environment(c, output):
+    env = {'PATH': '/usr/bin:/bin', 'HOME': str(output), 'LANG': 'C', **c['environment']}
+    if c.get('sampler'):
+        env.update(AFL_CUSTOM_MUTATOR_LIBRARY=c['sampler']['library'], SPFUZZ_SAMPLE_DIR=str(Path(output) / 'samples'),
+                   SPFUZZ_SAMPLE_EVERY=str(c['sampler']['every']), SPFUZZ_SAMPLE_MAX_MB=str(c['sampler']['max_mb']))
+    if c.get('map_size'):
+        env['AFL_MAP_SIZE'] = str(c['map_size'])
+    return env
+
+
+def read_text(path):
+    try:
+        return Path(path).read_text().strip()
+    except (OSError, ValueError):
+        return None
+
+
+def environment_facts():
+    cpu = None
+    for line in (read_text('/proc/cpuinfo') or '').splitlines():
+        if line.startswith('model name'):
+            cpu = line.split(':', 1)[1].strip()
+            break
+    mem = {}
+    for line in (read_text('/proc/meminfo') or '').splitlines():
+        key, sep, value = line.partition(':')
+        if sep and key in ('MemTotal', 'MemAvailable', 'SwapTotal', 'SwapFree'):
+            mem[key] = value.strip()
+    return {'cpu_model': cpu, 'cpus_online': os.cpu_count(), 'meminfo': mem, 'loadavg': read_text('/proc/loadavg'),
+            'uptime': read_text('/proc/uptime'), 'core_pattern': read_text('/proc/sys/kernel/core_pattern'),
+            'nodrop_srcversion': read_text('/sys/module/nodrop/srcversion'),
+            'nodrop_refcnt': read_text('/sys/module/nodrop/refcnt'),
+            'clocksource': read_text('/sys/devices/system/clocksource/clocksource0/current_clocksource'),
+            'cpu_governor': read_text('/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor'),
+            'clk_tck': os.sysconf('SC_CLK_TCK'), 'page_size': os.sysconf('SC_PAGE_SIZE')}
+
+
+def mem_available_kb():
+    for line in (read_text('/proc/meminfo') or '').splitlines():
+        if line.startswith('MemAvailable:'):
+            return int(line.split()[1])
+    return None
+
+
+def sample_tree(root):
+    """CPU ticks and resident pages for the fuzzer process and all its descendants (forkserver, target).
+    The forkserver calls setsid(), so a session filter would miss it. reaped_children_ticks is CPU already
+    consumed by children that exited and were waited for (per-execution targets); it is not double counted."""
+    table = {}
+    for stat in Path('/proc').glob('[0-9]*/stat'):
+        try:
+            text = stat.read_text()
+            f = text[text.rindex(')') + 2:].split()
+            table[int(stat.parent.name)] = (int(f[1]), int(f[11]) + int(f[12]), int(f[13]) + int(f[14]), int(f[21]))
+        except (OSError, ValueError, IndexError):
+            continue
+    members = {root}
+    grew = True
+    while grew:
+        grew = False
+        for pid, row in table.items():
+            if row[0] in members and pid not in members:
+                members.add(pid)
+                grew = True
+    root_row = table.get(root, (0, 0, 0, 0))
+    others = [table[pid] for pid in members if pid != root and pid in table]
+    return {'root_self_ticks': root_row[1], 'root_rss_pages': root_row[3],
+            'descendants': len(others), 'descendant_self_ticks': sum(r[1] for r in others),
+            'descendant_rss_pages': sum(r[3] for r in others),
+            'reaped_children_ticks': sum(table[pid][2] for pid in members if pid in table)}
+
+
+def save_dmesg(path):
+    try:
+        out = subprocess.run(['dmesg'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        out = b'dmesg unavailable\n'
+    Path(path).write_bytes(out[-200000:])
+
+
+class Console(threading.Thread):
+    def __init__(self, stream, path, tail_path):
+        super().__init__(daemon=True)
+        self.stream, self.path, self.tail_path = stream, Path(path), Path(tail_path)
+        self.total = 0
+        self.tail = bytearray()
+
+    def run(self):
+        with self.path.open('xb') as out:
+            while True:
+                block = self.stream.read1(65536)
+                if not block:
+                    break
+                if self.total < CONSOLE_CAP:
+                    out.write(block[:CONSOLE_CAP - self.total])
+                self.total += len(block)
+                self.tail += block
+                if len(self.tail) > 2 * TAIL_BYTES:
+                    del self.tail[:-TAIL_BYTES]
+        self.tail_path.write_bytes(bytes(self.tail[-TAIL_BYTES:]))
+
+
+def request_stop(_signum, _frame):
+    raise KeyboardInterrupt()
+
+
+def run(c):
+    output = Path(c['output'])
+    output.mkdir(parents=True, exist_ok=False)
+    (output / 'logs').mkdir()
+    manifest = {'status': 'PREPARED BUT UNTESTED', 'config': c, 'argv': command(c),
+                'started_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                'kernel': platform.release(), 'metrics_scope': 'fuzzer_stats; no independent coverage',
+                'tooling_sha256': digest(__file__), 'host_facts_start': environment_facts()}
+    manifest_path = output / 'manifest.json'
+    manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+    save_dmesg(output / 'logs' / 'dmesg-before.txt')
+    if c.get('sampler'):
+        (output / 'samples').mkdir()
+    env = run_environment(c, output)
+    manifest['run_environment'] = env
+    manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+    start = time.monotonic()
+    process = None
+    console = None
+    try:
+        with (output / 'metrics.jsonl').open('x') as metrics, (output / 'resources.jsonl').open('x') as resources:
+            process = subprocess.Popen(command(c), cwd=str(output), env=env, stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, start_new_session=True)
+            console = Console(process.stdout, output / 'console.log', output / 'console-tail.log')
+            console.start()
+            deadline = c['seconds'] + GRACE_S
+            while process.poll() is None and time.monotonic() - start < deadline:
+                if shutil.disk_usage(str(output)).free < c['disk_reserve_mb'] * 1024**2:
+                    raise RuntimeError('disk reserve reached')
+                for path in (output / 'afl').glob('**/fuzzer_stats'):
+                    metrics.write(json.dumps({'elapsed_s': time.monotonic() - start,
+                                              'source': str(path.relative_to(output)), 'stats': stats(path)}) + '\n')
+                    metrics.flush()
+                resources.write(json.dumps({'elapsed_s': time.monotonic() - start,
+                                            'mem_available_kb': mem_available_kb(),
+                                            'loadavg': read_text('/proc/loadavg'),
+                                            'disk_free_mb': shutil.disk_usage(str(output)).free // 1024**2,
+                                            **sample_tree(process.pid)}) + '\n')
+                resources.flush()
+                time.sleep(min(1, max(0.01, deadline - (time.monotonic() - start))))
+            manifest['termination'] = 'natural' if process.poll() is not None else 'fallback-sigkill'
+    except BaseException as exc:
+        manifest['error'] = str(exc)
+        raise
+    finally:
+        if process is not None:
+            if process.poll() is None:
+                manifest.setdefault('termination', 'interrupted-sigkill')
+                manifest['final_stats_flushed'] = False
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            process.wait()
+            # A forked descendant may outlive the parent.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            manifest['exit_code'] = process.returncode
+        if console is not None:
+            console.join(timeout=10)
+            process.stdout.close()
+            manifest['console_bytes_total'] = console.total
+            manifest['console_cap_bytes'] = CONSOLE_CAP
+        manifest['elapsed_s'] = time.monotonic() - start
+        manifest['host_facts_end'] = environment_facts()
+        save_dmesg(output / 'logs' / 'dmesg-after.txt')
+        expected_codes = (0, -signal.SIGKILL) if manifest.get('termination') == 'fallback-sigkill' else (0,)
+        manifest['status'] = 'BLOCKED' if manifest.get('error') or manifest.get('exit_code', 1) not in expected_codes else 'PREPARED BUT UNTESTED'
+        manifest['interpretation'] = 'Execution alone is not feedback validation. Complete the reproduction gate.'
+        manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+    return manifest
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('config')
+    parser.add_argument('--dry-run', action='store_true')
+    args = parser.parse_args()
+    c = validate(json.loads(Path(args.config).read_text()))
+    errors = preflight(c)
+    report = {'status': 'BLOCKED' if errors else 'PREPARED BUT UNTESTED', 'blockers': errors,
+              'argv': command(c), 'fuzzing_executed': False,
+              'fuzzer_cpu_hours_budget_excluding_shutdown': c['seconds'] / 3600.0}
+    print(json.dumps(report, indent=2))
+    if errors:
+        return 2
+    if not args.dry_run:
+        previous = signal.signal(signal.SIGTERM, request_stop)
+        try:
+            result = run(c)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+        return int(result['status'] == 'BLOCKED')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
+ZZEOF
+cat > scripts/derive_config.py <<'ZZEOF'
+#!/usr/bin/env python3
+"""Run INSIDE the guest. Derive a new run config from a base config; only the listed fields change."""
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('runner', str(ROOT / 'scripts/experiments/run.py'))
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+
+parser = argparse.ArgumentParser()
+parser.add_argument('base')
+parser.add_argument('new_id')
+parser.add_argument('--target')
+parser.add_argument('--question')
+parser.add_argument('--replicate', type=int)
+parser.add_argument('--fuzzer')
+parser.add_argument('--provenance')
+parser.add_argument('--seconds', type=int)
+parser.add_argument('--variant')
+parser.add_argument('--benchmark')
+parser.add_argument('--seeds')
+parser.add_argument('--argv', nargs='+')
+# v5 (2026-11-21): AFL++QEMU baseline and approved durations
+parser.add_argument('--implementation')
+parser.add_argument('--fuzzer-commit')
+parser.add_argument('--duration-approval')
+parser.add_argument('--argv-json', help='target argv as a JSON list (arguments starting with - cannot go through --argv)')
+# v6 (2026-11-22): executed-input sampler and AFL_MAP_SIZE for the AFL++QEMU baseline
+parser.add_argument('--sampler', help='absolute path of exec_sampler.so')
+parser.add_argument('--sample-every', type=int)
+parser.add_argument('--sample-max-mb', type=int)
+parser.add_argument('--map-size', type=int)
+args = parser.parse_args()
+
+config = json.loads(Path(args.base).read_text())
+changed = {}
+config['id'] = args.new_id
+config['output'] = str(ROOT / 'results/raw' / args.new_id)
+changed['id'] = args.new_id
+if args.target:
+    config['target'] = args.target
+    config['target_sha256'] = runner.digest(args.target)
+    changed['target'] = args.target
+if args.variant:
+    if args.variant not in runner.VARIANTS:
+        raise SystemExit('unknown variant ' + args.variant)
+    binary = ROOT / 'bin' / ('afl-fuzz-' + ('base' if args.variant == 'original' else args.variant))
+    config['variant'] = args.variant
+    config['variant_defines'] = runner.VARIANTS[args.variant]
+    config['fuzzer'] = str(binary)
+    config['fuzzer_sha256'] = runner.digest(binary)
+    config['fuzzer_commit'] = None
+    config['fuzzer_provenance'] = 'rebuilt-from-archived-source'
+    changed.update(variant=args.variant, fuzzer=str(binary))
+if args.fuzzer:
+    config['fuzzer'] = args.fuzzer
+    config['fuzzer_sha256'] = runner.digest(args.fuzzer)
+    config['fuzzer_commit'] = None
+    changed['fuzzer'] = args.fuzzer
+if args.implementation == 'AFL++QEMU':
+    if not args.fuzzer or not args.fuzzer_commit:
+        raise SystemExit('AFL++QEMU needs --fuzzer and --fuzzer-commit')
+    config['implementation'] = 'AFL++QEMU'
+    config['variant'] = 'qemu'
+    config.pop('variant_defines', None)
+    config['fuzzer_commit'] = args.fuzzer_commit
+    config['fuzzer_provenance'] = 'built-in-guest-from-upstream-tag'
+    config['qemu_trace_sha256'] = runner.digest(Path(args.fuzzer).parent / 'afl-qemu-trace')
+    changed.update(implementation='AFL++QEMU', fuzzer_commit=args.fuzzer_commit)
+elif args.implementation:
+    raise SystemExit('only --implementation AFL++QEMU is supported here')
+if args.duration_approval:
+    config['duration_approval'] = args.duration_approval
+    changed['duration_approval'] = args.duration_approval
+if args.provenance:
+    config['fuzzer_provenance'] = args.provenance
+    changed['fuzzer_provenance'] = args.provenance
+if args.seconds:
+    config['seconds'] = args.seconds
+    changed['seconds'] = args.seconds
+if args.benchmark:
+    config['benchmark'] = args.benchmark
+    changed['benchmark'] = args.benchmark
+if args.seeds:
+    config['seeds'] = args.seeds
+    config['corpus_sha256'] = runner.corpus_digest(args.seeds)
+    changed['seeds'] = args.seeds
+if args.argv_json:
+    args.argv = json.loads(args.argv_json)
+if args.argv:
+    config['argv'] = args.argv
+    changed['argv'] = args.argv
+if args.question:
+    config['question'] = args.question
+    changed['question'] = args.question
+if args.replicate:
+    config['replicate'] = args.replicate
+    changed['replicate'] = args.replicate
+if args.sampler:
+    if not args.sample_every or not args.sample_max_mb:
+        raise SystemExit('--sampler needs --sample-every and --sample-max-mb')
+    config['sampler'] = {'library': args.sampler, 'sha256': runner.digest(args.sampler),
+                         'every': args.sample_every, 'max_mb': args.sample_max_mb}
+    changed['sampler'] = config['sampler']
+if args.map_size:
+    config['map_size'] = args.map_size
+    changed['map_size'] = args.map_size
+runner.validate(config)
+path = ROOT / 'configs' / (args.new_id + '.json')
+with path.open('x') as stream:
+    json.dump(config, stream, indent=2)
+print('written', path)
+print('changed fields vs base:', changed)
+base = json.loads(Path(args.base).read_text())
+print('all differing keys:', sorted(k for k in config if config[k] != base.get(k)))
+ZZEOF
+cat > scripts/analysis/gcov_replay.py <<'ZZEOF'
+#!/usr/bin/env python3
+"""Independent branch-coverage replay (run INSIDE the guest, unprivileged).
+Replays each retained AFL queue through a gcov-instrumented build of the same target source with a private counter
+directory, runs gcov -b -c, and records the exact numerator (branch arcs taken at least once) and denominator (all branch arcs)
+over the .c translation units that have a .gcno in the build tree. Headers are reported separately and excluded.
+Queue replay is retained-corpus coverage: inputs AFL discarded are not counted. Bitmap/queue counts are NOT coverage.
+v2 (2026-11-21): --gcno-dir is repeatable (multi-directory builds such as gzip lib/ or libksba src/.libs); each directory is
+matched to the counter directory whose path tail fits it best; v2.1 (2026-11-22) adds --argv-json; --gcov-format intermediate (gcov -i, no sources needed, one
+gcov call per object); --env KEY=VALUE for the replay (e.g. LD_LIBRARY_PATH). One text-format directory behaves as v1."""
+import argparse
+import collections
+import hashlib
+import json
+import os
+from pathlib import Path
+import resource
+import shutil
+import subprocess
+import time
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda: stream.read(1 << 20), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def parse_gcov(text):
+    """gcov -b -c text -> (lines_total, lines_executed, [(line, branch_index, taken_bool)])."""
+    lines_total = lines_exec = 0
+    arcs = []
+    current = 0
+    for raw in text.splitlines():
+        if raw.startswith('branch'):
+            parts = raw.split()
+            taken = len(parts) > 3 and parts[2] == 'taken' and parts[3].isdigit() and int(parts[3]) > 0
+            arcs.append((current, int(parts[1]), taken))
+            continue
+        if raw.startswith(('call', 'function', 'unconditional')):
+            continue
+        head, sep, rest = raw.partition(':')
+        if not sep:
+            continue
+        number = rest.split(':', 1)[0].strip()
+        if not number.isdigit() or number == '0':
+            continue
+        current = int(number)
+        count = head.strip()
+        if count == '-':
+            continue
+        lines_total += 1
+        digits = count.rstrip('*')
+        if digits.isdigit() and int(digits) > 0:
+            lines_exec += 1
+    return lines_total, lines_exec, arcs
+
+
+def parse_intermediate(text):
+    """gcov -i (GCC 4.9-8 text intermediate format) -> {source_path: (lines_total, lines_executed, [(line, idx, taken)])}."""
+    records, current, branch_index = {}, None, {}
+    for raw in text.splitlines():
+        key, _sep, value = raw.partition(':')
+        if key == 'file':
+            current = value.strip()
+            records.setdefault(current, [{}, []])
+            branch_index = {}
+        elif current is None:
+            continue
+        elif key == 'lcount':
+            fields = value.split(',')
+            line, count = int(fields[0]), int(fields[1])
+            counts = records[current][0]
+            counts[line] = max(counts.get(line, 0), count)
+        elif key == 'branch':
+            line_text, _c, kind = value.partition(',')
+            line = int(line_text)
+            index = branch_index.get(line, 0)
+            branch_index[line] = index + 1
+            records[current][1].append((line, index, kind.strip() == 'taken'))
+    return {name: (len(counts), sum(1 for c in counts.values() if c > 0), arcs)
+            for name, (counts, arcs) in records.items()}
+
+
+def limits():
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    resource.setrlimit(resource.RLIMIT_AS, (4 * 1024**3, 4 * 1024**3))
+
+
+def run_inputs(binary, inputs, argv, gcda_root, timeout, extra_env=None):
+    env = {'PATH': '/usr/bin:/bin', 'HOME': str(gcda_root), 'LANG': 'C',
+           'GCOV_PREFIX': str(gcda_root), 'GCOV_PREFIX_STRIP': '0'}
+    env.update(extra_env or {})
+    codes = collections.Counter()
+    timeouts = 0
+    start = time.monotonic()
+    for path in inputs:
+        cmd = [str(binary)] + [a.replace('@@', str(path)) for a in argv]
+        try:
+            proc = subprocess.run(cmd, cwd=str(gcda_root), env=env, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=timeout, preexec_fn=limits)
+            codes[proc.returncode] += 1
+        except subprocess.TimeoutExpired:
+            timeouts += 1
+    return {'inputs': len(inputs), 'timeouts': timeouts, 'return_codes': {str(k): v for k, v in sorted(codes.items())},
+            'elapsed_s': round(time.monotonic() - start, 2)}
+
+
+def parse_specs(values):
+    """--gcno-dir DIR or DIR::SOURCE_DIR -> [{'dir','src','label','stems'}]; label '' for a single directory (v1 names)."""
+    specs = []
+    for value in values:
+        directory, _sep, source = value.partition('::')
+        specs.append({'dir': Path(directory).resolve(), 'src': Path(source).resolve() if source else None,
+                      'stems': set(p.stem for p in Path(directory).glob('*.gcno'))})
+    if len(specs) > 1:
+        common = Path(os.path.commonpath([str(spec['dir']) for spec in specs]))
+        for spec in specs:
+            spec['label'] = str(spec['dir'].relative_to(common)) if spec['dir'] != common else '.'
+    elif specs:
+        specs[0]['label'] = ''
+    labels = [spec['label'] for spec in specs]
+    if len(set(labels)) != len(labels):
+        raise RuntimeError('duplicate gcno directories: ' + str(labels))
+    return specs
+
+
+def tail_match(a, b):
+    """Number of trailing path components shared by two paths."""
+    n = 0
+    for x, y in zip(reversed(Path(a).parts), reversed(Path(b).parts)):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def assign_counters(specs, gcda_root):
+    """Map each gcno directory to the one counter directory written for its objects; everything else is ignored."""
+    written = {}
+    for p in Path(gcda_root).rglob('*.gcda'):
+        written.setdefault(p.parent, set()).add(p.stem)
+    owner, ignored = {}, []
+    for directory in sorted(written):
+        candidates = [(tail_match(directory, spec['dir']), i) for i, spec in enumerate(specs) if written[directory] & spec['stems']]
+        if not candidates:
+            ignored.extend(str((directory / (stem + '.gcda')).relative_to(gcda_root)) for stem in sorted(written[directory]))
+            continue
+        best = max(score for score, _i in candidates)
+        top = [i for score, i in candidates if score == best]
+        if len(top) > 1:
+            raise RuntimeError('counter directory %s fits several gcno directories equally: %s'
+                               % (directory, [specs[i]['label'] for i in top]))
+        if top[0] in owner:
+            raise RuntimeError('counters for our objects written to more than one directory: ' + str([str(owner[top[0]]), str(directory)]))
+        owner[top[0]] = directory
+    return owner, sorted(ignored)
+
+
+def find_source(stem, spec):
+    for base in (spec['dir'], spec['src']):
+        if base is not None and (base / (stem + '.c')).exists():
+            return base / (stem + '.c')
+    return None
+
+
+def measure(specs, gcda_root, work, gcov_bin, fmt='text'):
+    """Copy .gcno next to the written .gcda, run gcov, return per-file results (names prefixed by the directory label)."""
+    owner, ignored = assign_counters(specs, gcda_root)
+    files, headers, arcs_taken, log, other_c = {}, {}, [], [], {}
+    for i, spec in enumerate(specs):
+        prefix = spec['label'] + '/' if spec['label'] else ''
+        data_dir = owner.get(i, Path(gcda_root) / 'no-counters-written' / str(i))
+        data_dir.mkdir(parents=True, exist_ok=True)
+        wdir = Path(work) / spec['label'] if spec['label'] else Path(work)
+        wdir.mkdir(parents=True, exist_ok=True)
+        stems = []
+        for gcno in sorted(spec['dir'].glob('*.gcno')):
+            shutil.copy2(str(gcno), str(data_dir / gcno.name))
+            source = find_source(gcno.stem, spec)
+            if fmt == 'intermediate':
+                stems.append(gcno.stem)
+            elif source is not None:
+                shutil.copy2(str(source), str(wdir / source.name))
+                stems.append(gcno.stem)
+        for stem in stems:
+            cwd = wdir / ('obj-' + stem) if fmt == 'intermediate' else wdir
+            cwd.mkdir(exist_ok=True)
+            flags = ['-i', '-b'] if fmt == 'intermediate' else ['-b', '-c']
+            proc = subprocess.run([gcov_bin] + flags + ['-o', str(data_dir), stem + '.c'], cwd=str(cwd),
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+            log.append('== ' + prefix + stem + ' exit ' + str(proc.returncode) + '\n' + proc.stdout.decode('utf-8', 'replace')[-600:])
+            if fmt != 'intermediate':
+                continue
+            records = {}
+            for out in sorted(cwd.glob('*.gcov')):
+                records.update(parse_intermediate(out.read_text(errors='replace')))
+            c_records = [name for name in records if name.endswith('.c')]
+            primary = [name for name in c_records if Path(name).name == stem + '.c']
+            if not primary and len(c_records) == 1:
+                primary = c_records
+            for name, (lines_total, lines_exec, arcs) in records.items():
+                row = {'lines_total': lines_total, 'lines_executed': lines_exec, 'branch_arcs_total': len(arcs),
+                       'branch_arcs_taken': sum(1 for a in arcs if a[2])}
+                if name in primary[:1]:
+                    key = prefix + Path(name).name
+                    if key in files:
+                        raise RuntimeError('two objects claim the same source file: ' + key)
+                    files[key] = row
+                    arcs_taken.extend('%s:%d:%d' % (key, line, index) for line, index, taken in arcs if taken)
+                elif name.endswith('.c'):
+                    other_c[prefix + stem + ' -> ' + name] = row
+                else:
+                    headers[prefix + Path(name).name] = row
+        if fmt == 'intermediate':
+            continue
+        for gcov_file in sorted(wdir.glob('*.gcov')):
+            name = gcov_file.name[:-len('.gcov')]
+            lines_total, lines_exec, arcs = parse_gcov(gcov_file.read_text(errors='replace'))
+            row = {'lines_total': lines_total, 'lines_executed': lines_exec, 'branch_arcs_total': len(arcs),
+                   'branch_arcs_taken': sum(1 for a in arcs if a[2])}
+            if name.endswith('.c') and name[:-2] in stems:
+                files[prefix + name] = row
+                arcs_taken.extend('%s:%d:%d' % (prefix + name, line, index) for line, index, taken in arcs if taken)
+            else:
+                headers[prefix + name] = row
+    counters = {spec['label'] or '.': (str(owner[i].relative_to(gcda_root)) if i in owner else None) for i, spec in enumerate(specs)}
+    return files, headers, arcs_taken, log, ignored, {'counter_dirs': counters, 'other_c_records_excluded': other_c}
+
+
+def summarize(files):
+    total = sum(r['branch_arcs_total'] for r in files.values())
+    taken = sum(r['branch_arcs_taken'] for r in files.values())
+    lines = sum(r['lines_total'] for r in files.values())
+    executed = sum(r['lines_executed'] for r in files.values())
+    return {'branch_arcs_total': total, 'branch_arcs_taken': taken,
+            'branch_pct': round(100.0 * taken / total, 3) if total else None,
+            'lines_total': lines, 'lines_executed': executed,
+            'line_pct': round(100.0 * executed / lines, 3) if lines else None}
+
+
+def equivalence(cov_binary, target, inputs, argv, timeout, scratch, extra_env=None):
+    """Do the instrumented and the fuzzing builds print the same stdout and exit code? (same gcda root is NOT used)"""
+    scratch.mkdir(parents=True, exist_ok=False)
+    env = {'PATH': '/usr/bin:/bin', 'HOME': str(scratch), 'LANG': 'C', 'GCOV_PREFIX': str(scratch), 'GCOV_PREFIX_STRIP': '0'}
+    env.update(extra_env or {})
+    mismatches = []
+    for path in inputs:
+        outs = []
+        for binary in (cov_binary, target):
+            cmd = [str(binary)] + [a.replace('@@', str(path)) for a in argv]
+            try:
+                proc = subprocess.run(cmd, cwd=str(scratch), env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                      timeout=timeout, preexec_fn=limits)
+                outs.append((proc.returncode, hashlib.sha256(proc.stdout).hexdigest()))
+            except subprocess.TimeoutExpired:
+                outs.append(('timeout', ''))
+        if outs[0] != outs[1]:
+            mismatches.append({'input': Path(path).name, 'coverage_build': outs[0], 'fuzz_target': outs[1]})
+    return {'inputs': len(inputs), 'mismatches': len(mismatches), 'first_mismatches': mismatches[:5]}
+
+
+def list_inputs(directory):
+    return sorted(p for p in Path(directory).iterdir()
+                  if p.is_file() and not p.is_symlink() and p.name != 'README.txt' and not p.name.startswith('.'))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cov-binary', required=True)
+    parser.add_argument('--gcno-dir', required=True, action='append',
+                        help='directory with .gcno files (and the .c sources for text format); DIR::SOURCE_DIR names a separate '
+                             'source directory; repeatable for multi-directory builds')
+    parser.add_argument('--gcov-format', choices=['text', 'intermediate'], default='text',
+                        help='text = gcov -b -c on .c files found beside the objects (v1); intermediate = gcov -i, every object')
+    parser.add_argument('--env', action='append', default=[], help='KEY=VALUE added to the replay environment (repeatable)')
+    parser.add_argument('--out', required=True)
+    parser.add_argument('--run', action='append', default=[], help='LABEL=QUEUE_DIR (repeatable); label EMPTY= gives the zero baseline')
+    parser.add_argument('--argv', nargs='*', default=['-a', '@@'])
+    parser.add_argument('--argv-json', help='target argv as a JSON list (v2.1: arguments starting with - cannot go through --argv)')
+    parser.add_argument('--timeout', type=int, default=10)
+    parser.add_argument('--gcov', default='gcov')
+    parser.add_argument('--compare-target')
+    parser.add_argument('--compare-inputs')
+    parser.add_argument('--compare-limit', type=int, default=125)
+    args = parser.parse_args()
+    if args.argv_json:
+        args.argv = json.loads(args.argv_json)
+        if not isinstance(args.argv, list) or args.argv.count('@@') != 1:
+            parser.error('--argv-json must be a JSON list with exactly one @@')
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=False)
+    specs = parse_specs(args.gcno_dir)
+    extra_env = dict(item.split('=', 1) for item in args.env)
+    try:
+        ldd = subprocess.run(['ldd', args.cov_binary], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             env=dict({'PATH': '/usr/bin:/bin'}, **extra_env), timeout=30).stdout.decode('utf-8', 'replace')
+    except (OSError, subprocess.SubprocessError) as error:
+        ldd = 'ldd failed: ' + str(error)
+    identity = {'utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'cov_binary_sha256': sha256_file(args.cov_binary),
+                'gcno_dirs': {spec['label'] or '.': {'dir': str(spec['dir']), 'source_dir': str(spec['src']) if spec['src'] else None}
+                              for spec in specs},
+                'gcno_sha256': {(spec['label'] + '/' if spec['label'] else '') + p.name: sha256_file(p)
+                                for spec in specs for p in sorted(spec['dir'].glob('*.gcno'))},
+                'gcov_format': args.gcov_format, 'replay_env_added': extra_env, 'cov_binary_ldd': ldd,
+                'gcov_version': (subprocess.run([args.gcov, '--version'], stdout=subprocess.PIPE).stdout.decode().splitlines() or ['unknown'])[0],
+                'argv': args.argv, 'timeout_s': args.timeout,
+                'policy': ('text: all .c translation units with a .gcno and a .c beside it (or in its source dir); '
+                           if args.gcov_format == 'text' else
+                           'intermediate: every .gcno, its own .c record (gcov -i); ') +
+                          'branch arc = one gcov branch record; taken = count > 0; headers reported separately and excluded; '
+                          'replay of the given input directories only'}
+    report = {'identity': identity, 'runs': {}}
+    if args.compare_target and args.compare_inputs:
+        report['equivalence'] = equivalence(args.cov_binary, args.compare_target,
+                                            list_inputs(args.compare_inputs)[:args.compare_limit], args.argv, args.timeout,
+                                            out / '_equivalence-scratch', extra_env)
+    for spec in args.run:
+        label, _sep, queue = spec.partition('=')
+        inputs = list_inputs(queue) if queue else []
+        run_dir = out / label
+        gcda_root = run_dir / 'gcda'
+        gcda_root.mkdir(parents=True)
+        replay = run_inputs(args.cov_binary, inputs, args.argv, gcda_root, args.timeout, extra_env)
+        files, headers, arcs_taken, log, ignored, mapping = measure(specs, gcda_root, run_dir / 'gcov-work', args.gcov,
+                                                                    args.gcov_format)
+        (run_dir / 'gcov-log.txt').write_text('\n'.join(log))
+        (run_dir / 'taken-arcs.txt').write_text('\n'.join(sorted(arcs_taken)) + '\n')
+        listing = ''.join(p.name + ' ' + sha256_file(p) + '\n' for p in inputs)
+        (run_dir / 'inputs.sha256').write_text(listing)
+        report['runs'][label] = {'queue_dir': queue, 'replay': replay, 'totals': summarize(files),
+                                 'per_file': files, 'headers_excluded': headers,
+                                 'counters_of_objects_without_gcno_ignored': {'count': len(ignored), 'first': ignored[:5]},
+                                 'counter_mapping': mapping,
+                                 'input_listing_sha256': hashlib.sha256(listing.encode()).hexdigest()}
+        t = report['runs'][label]['totals']
+        print(label, replay['inputs'], 'inputs', t['branch_arcs_taken'], '/', t['branch_arcs_total'], 'branch arcs', t['branch_pct'], '%')
+    (out / 'coverage.json').write_text(json.dumps(report, indent=2) + '\n')
+
+
+if __name__ == '__main__':
+    main()
+ZZEOF
+cat > scripts/analysis/cov_summary.py <<'ZZEOF'
+#!/usr/bin/env python3
+"""Coverage table for benchmark runs (run INSIDE the guest; Python 3.6). Reads gcov_replay outputs whose run labels are
+q-<run id> (retained queue), s-<run id> (executed-input sample written by exec_sampler) and optionally SEEDS, and the run
+manifests in RAW_DIR. Per run: branch arcs taken by the queue, by the sample, and by their union (set union of the
+taken-arcs.txt lines, so nothing is double counted), execs_done, arcs per 1000 executions, sample count and whether the
+sampler hit its byte cap. Per target and fuzzer: medians, min, max (descriptive only, n = 3).
+Fuzzer label: implementation, plus /<variant> for an ablation variant (e.g. SPFuzz++/A3) and /m<pow2> for AFL_MAP_SIZE.
+Arcs are independent gcov branch arcs of the coverage build, never bitmap counts.
+usage: cov_summary.py RAW_DIR COV_DIR [COV_DIR ...] [--output summary.json]"""
+import argparse
+import json
+from pathlib import Path
+import statistics
+
+
+def fuzzer_label(config):
+    label = config['implementation']
+    if config.get('variant') not in (None, 'original', 'qemu'):
+        label += '/' + config['variant']
+    if config.get('map_size'):
+        label += '/m%d' % (int(config['map_size']).bit_length() - 1)
+    return label
+
+
+def read_stats(path):
+    result = {}
+    for line in Path(path).read_text(errors='replace').splitlines():
+        key, sep, value = line.partition(':')
+        if sep:
+            result[key.strip()] = value.strip()
+    return result
+
+
+def load_replays(cov_dirs):
+    """label -> (totals, set of taken arcs, branch_arcs_total, coverage directory)"""
+    replays = {}
+    for cov in cov_dirs:
+        report = json.loads((Path(cov) / 'coverage.json').read_text())
+        for label, run in report['runs'].items():
+            if label in replays:
+                raise ValueError('label replayed twice: ' + label)
+            arcs_file = Path(cov) / label / 'taken-arcs.txt'
+            arcs = set(line for line in arcs_file.read_text().splitlines() if line) if arcs_file.exists() else set()
+            if len(arcs) != run['totals']['branch_arcs_taken']:
+                raise ValueError('taken-arcs.txt disagrees with totals for ' + label)
+            replays[label] = (run['totals'], arcs, run['totals']['branch_arcs_total'], str(cov))
+    return replays
+
+
+def describe(values):
+    values = [v for v in values if v is not None]
+    if not values:
+        return None
+    return {'median': statistics.median(values), 'min': min(values), 'max': max(values), 'n': len(values)}
+
+
+def analyze(raw, cov_dirs):
+    replays = load_replays(cov_dirs)
+    run_ids = sorted(set(label[2:] for label in replays if label[:2] in ('q-', 's-')))
+    runs = []
+    for run_id in run_ids:
+        manifest = json.loads((Path(raw) / run_id / 'manifest.json').read_text())
+        c = manifest['config']
+        row = {'id': run_id, 'target': c['benchmark'], 'fuzzer': fuzzer_label(c), 'replicate': c['replicate'],
+               'seconds': c['seconds'], 'termination': manifest.get('termination'), 'exit_code': manifest.get('exit_code')}
+        stats_files = sorted((Path(raw) / run_id).glob('afl/*/fuzzer_stats'))
+        if stats_files:
+            s = read_stats(stats_files[0])
+            row.update(execs_done=int(s.get('execs_done', 0)), corpus_count=int(s.get('corpus_count', 0)))
+        q, smp = replays.get('q-' + run_id), replays.get('s-' + run_id)
+        totals = set(r[2] for r in (q, smp) if r)
+        if len(totals) > 1:
+            raise ValueError('queue and sample replays use different denominators for ' + run_id)
+        row['branch_arcs_total'] = totals.pop() if totals else None
+        row['arcs_queue'] = q[0]['branch_arcs_taken'] if q else None
+        row['arcs_sample'] = smp[0]['branch_arcs_taken'] if smp else None
+        row['arcs_union'] = len((q[1] if q else set()) | (smp[1] if smp else set())) if (q or smp) else None
+        samples = Path(raw) / run_id / 'samples'
+        if samples.is_dir():
+            names = [p.name for p in samples.iterdir()]
+            row['samples'] = sum(1 for n in names if n.startswith('id-'))
+            row['sampler_capped_at'] = sorted(n for n in names if n.startswith('.cap-'))[:1] or None
+            row['sample_every'] = c.get('sampler', {}).get('every')
+        execs = row.get('execs_done')
+        for key in ('arcs_queue', 'arcs_sample', 'arcs_union'):
+            if row.get(key) is not None and execs:
+                row[key + '_per_1000_execs'] = round(1000.0 * row[key] / execs, 4)
+        runs.append(row)
+    by = {}
+    for target in sorted(set(r['target'] for r in runs)):
+        by[target] = {}
+        for fuzzer in sorted(set(r['fuzzer'] for r in runs if r['target'] == target)):
+            rows = [r for r in runs if r['target'] == target and r['fuzzer'] == fuzzer]
+            by[target][fuzzer] = {key: describe([r.get(key) for r in rows])
+                                  for key in ('arcs_queue', 'arcs_sample', 'arcs_union', 'execs_done', 'corpus_count',
+                                              'arcs_queue_per_1000_execs', 'samples')}
+    seeds = {label: replays[label][0]['branch_arcs_taken'] for label in replays if label.startswith('SEEDS')}
+    return {'runs': runs, 'by_target': by, 'seed_baselines': seeds,
+            'note': 'arcs = gcov branch arcs taken at least once in the coverage build (not bitmap counts); '
+                    'union = set union of queue and sample arcs; sample = every Nth executed input (exec_sampler)'}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('raw')
+    parser.add_argument('cov', nargs='+')
+    parser.add_argument('--output')
+    args = parser.parse_args()
+    report = analyze(args.raw, args.cov)
+    if args.output:
+        Path(args.output).write_text(json.dumps(report, indent=2) + '\n')
+    for r in report['runs']:
+        print('%-30s %-14s r%s q %s s %s u %s / %s ex %s n %s cap %s' % (
+            r['id'][-30:], r['fuzzer'], r['replicate'], r['arcs_queue'], r['arcs_sample'], r['arcs_union'],
+            r['branch_arcs_total'], r.get('execs_done'), r.get('samples'), r.get('sampler_capped_at')))
+    for target, fuzzers in report['by_target'].items():
+        for fuzzer, d in fuzzers.items():
+            print('MED %s %s q %s s %s u %s' % (target, fuzzer, *[(d[k] or {}).get('median') for k in
+                                                                  ('arcs_queue', 'arcs_sample', 'arcs_union')]))
+    print('SEEDS', report['seed_baselines'])
+
+
+if __name__ == '__main__':
+    main()
+ZZEOF
+cat > scripts/exec_sampler.c <<'ZZEOF'
+/* exec_sampler.c (2026-11-22): AFL++ 4.10c custom-mutator library that implements ONLY init, post_process and deinit.
+   It never changes an input: post_process returns the same buffer and size. Every Nth input that AFL++ writes for
+   execution (write_to_testcase, incl. calibration and trimming writes) is saved unchanged as SPFUZZ_SAMPLE_DIR/id-<index>,
+   where index counts post_process calls from 0, so index 0, N, 2N, ... are saved. Once SPFUZZ_SAMPLE_MAX_MB would be
+   exceeded, saving stops and an empty hidden marker .cap-<index> is written (replay skips dotfiles). Without afl_custom_fuzz AFL++ skips the custom
+   stage and goes straight to havoc (afl-fuzz-one.c), so fuzzing itself is unchanged. Known edge: AFL++ skips running
+   an input whose post-processed size is 0, so a 0-byte input is not executed while this library is loaded.
+   Purpose: coverage over EXECUTED inputs (paper section 6.3) instead of the retained queue. Same library for every fuzzer.
+   Build in the guest: cc -O2 -shared -fPIC -o exec_sampler.so exec_sampler.c */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+typedef struct {
+  unsigned long long calls, every, saved, bytes, cap;
+  int capped;
+  char dir[512];
+} sampler_t;
+
+void *afl_custom_init(void *afl, unsigned int seed) {
+  const char *d = getenv("SPFUZZ_SAMPLE_DIR"), *e = getenv("SPFUZZ_SAMPLE_EVERY"), *m = getenv("SPFUZZ_SAMPLE_MAX_MB");
+  sampler_t *s = calloc(1, sizeof(sampler_t));
+  (void)afl;
+  (void)seed;
+  if (!s || !d || !e || !m || strlen(d) >= sizeof(s->dir) - 40) {
+    fprintf(stderr, "exec_sampler: SPFUZZ_SAMPLE_DIR, SPFUZZ_SAMPLE_EVERY and SPFUZZ_SAMPLE_MAX_MB are required\n");
+    exit(1);
+  }
+  strcpy(s->dir, d);
+  s->every = strtoull(e, NULL, 10);
+  s->cap = strtoull(m, NULL, 10) << 20;
+  if (!s->every || !s->cap) {
+    fprintf(stderr, "exec_sampler: EVERY and MAX_MB must be positive\n");
+    exit(1);
+  }
+  return s;
+}
+
+static void save(sampler_t *s, const uint8_t *buf, size_t size, unsigned long long index) {
+  char path[600];
+  int fd;
+  size_t done = 0;
+  snprintf(path, sizeof(path), "%s/id-%012llu", s->dir, index);
+  fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+  if (fd < 0) return;
+  while (done < size) {
+    ssize_t n = write(fd, buf + done, size - done);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    done += (size_t)n;
+  }
+  close(fd);
+  s->saved++;
+  s->bytes += size;
+}
+
+size_t afl_custom_post_process(void *data, uint8_t *buf, size_t size, uint8_t **out_buf) {
+  sampler_t *s = data;
+  unsigned long long index = s->calls++;
+  *out_buf = buf;
+  if (!s->capped && index % s->every == 0) {
+    if (s->bytes + size > s->cap) {
+      char path[600];
+      int fd;
+      s->capped = 1;
+      snprintf(path, sizeof(path), "%s/.cap-%012llu", s->dir, index);
+      fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+      if (fd >= 0) close(fd);
+    } else {
+      save(s, buf, size, index);
+    }
+  }
+  return size;
+}
+
+void afl_custom_deinit(void *data) { free(data); }
+ZZEOF
+cat > scripts/covargs.sh <<'ZZEOF'
+# covargs.sh (sourced by cov1.sh / cov2.sh in the guest, 2026-11-22): gcov_replay v2.1 arguments per target, into the array CA.
+# readelf: binutils 2.40.50 coverage build (fuzzed 2.30), text format as validated. gzip: gzip-1.12 gcovbuild (fuzzed 1.11),
+# counters only in gcovbuild. cert-basic: libksba-1.6.6 covbuild (fuzzed binary uses the system libksba 1.3.5), the library
+# must come from covbuild/src/.libs. Each replay also compares coverage build vs fuzzed binary on the seeds (stdout + exit).
+covargs() {
+  local RD=$H/cov/readelf-src/binutils G=$H/cov/gzip-src/gzip-1.12/gcovbuild C=$H/cov/cert-src/libksba-1.6.6/covbuild
+  case $1 in
+    readelf) CA=(--cov-binary $RD/readelf --gcno-dir $RD --gcov-format text --argv-json '["-a", "@@"]');;
+    gzip) CA=(--cov-binary $G/gzip --gcno-dir $G --gcov-format intermediate --argv-json '["-c", "-k", "-d", "@@"]');;
+    cert-basic) CA=(--cov-binary $C/tests/cert-basic --gcno-dir $C/src/.libs --gcno-dir $C/tests --gcov-format intermediate --env LD_LIBRARY_PATH=$C/src/.libs --argv-json '["@@"]');;
+  esac
+  CA+=(--compare-target $H/targets/$1/toTest --compare-inputs $H/targets/$1/seeds)
+}
+ZZEOF
+cat > scripts/cov1.sh <<'ZZEOF'
+#!/bin/bash
+# cov1.sh (run INSIDE the guest, unprivileged, no fuzzing, 2026-11-22): independent branch coverage of the 18 P1 runs (600 s) by
+# gcov replay of their RETAINED queues through the coverage builds, plus each seed corpus. Retained-queue coverage, not executed inputs.
+H=$HOME/spfuzz-research; cd $H; R=$H/results/raw; O=$H/results/coverage; LOG=$H/results/cov1.log
+. $H/scripts/covargs.sh
+echo "COV1 start $(date -u +%FT%TZ) replay $(sha256sum scripts/analysis/gcov_replay.py | cut -c1-16)" >> $LOG
+for t in readelf gzip cert-basic; do
+  RUNS="--run SEEDS-$t=$H/targets/$t/seeds"
+  for f in spc qemu; do for r in 1 2 3; do id=p1-$t-$f-r$r; RUNS="$RUNS --run q-$id=$R/$id/afl/default/queue"; done; done
+  covargs $t
+  python3 scripts/analysis/gcov_replay.py "${CA[@]}" --out $O/p1-cov-$t $RUNS > $O/p1-cov-$t.txt 2>&1
+  echo "REPLAY $t exit $? $(date -u +%H:%M:%S)" >> $LOG
+done
+python3 scripts/analysis/cov_summary.py $R $O/p1-cov-readelf $O/p1-cov-gzip $O/p1-cov-cert-basic --output $O/p1-cov-summary.json >> $LOG 2>&1
+echo "COV1_DONE $(date -u +%FT%TZ)" >> $LOG
+ZZEOF
+cat > scripts/smoke2.sh <<'ZZEOF'
+#!/bin/bash
+# smoke2.sh (run INSIDE the guest, unprivileged, NoDrop loaded, 2026-11-22): 30 s engineering smoke of the executed-input sampler
+# with each fuzzer used in P2/P4 (SPFuzz++, AFL++QEMU, SPFuzz++ A3), readelf, every 50th input, cap 200 MB. Within the 120 s guard.
+H=$HOME/spfuzz-research; cd $H
+AQ=$H/worktrees/AFLplusplus-4.10c/afl-fuzz; COMMIT=775861ea94d00672c9e868db329073afd699b994
+BASE=configs/readelf-original-smoke-r1.json; LOG=$H/results/smoke2.log; SO=$H/bin/exec_sampler.so
+COMMON="--replicate 1 --seconds 30 --benchmark readelf --seeds $H/targets/readelf/seeds --sampler $SO --sample-every 50 --sample-max-mb 200 --question smoke2-sampler"
+python3 scripts/derive_config.py $BASE s2-readelf-spc $COMMON --argv-json '["-a", "@@"]' --target $H/targets/readelf/toTest > /dev/null || echo "CONFIG_FAIL spc" >> $LOG
+python3 scripts/derive_config.py $BASE s2-readelf-qemu $COMMON --argv-json '["-a", "@@"]' --target $H/targets/readelf-q/readelf --fuzzer $AQ --implementation AFL++QEMU --fuzzer-commit $COMMIT > /dev/null || echo "CONFIG_FAIL qemu" >> $LOG
+python3 scripts/derive_config.py $BASE s2-readelf-blind $COMMON --argv-json '["-a", "@@"]' --target $H/targets/readelf/toTest --variant A3 > /dev/null || echo "CONFIG_FAIL blind" >> $LOG
+for f in spc qemu blind; do
+  id=s2-readelf-$f
+  python3 scripts/experiments/run.py configs/$id.json > results/$id.runner.txt 2>&1
+  RC=$?; D=results/raw/$id
+  echo "RUN $id exit $RC execs $(grep execs_done $D/afl/default/fuzzer_stats | tr -s ' ' | cut -d' ' -f3) q $(grep corpus_count $D/afl/default/fuzzer_stats | tr -s ' ' | cut -d' ' -f3) samples $(ls $D/samples | wc -l) bytes $(du -sb $D/samples | cut -f1) custom $(grep -c -a post_process $D/console.log)" >> $LOG
+done
+echo SMOKE2_DONE >> $LOG
+ZZEOF
+cat > scripts/p2.sh <<'ZZEOF'
+#!/bin/bash
+# p2.sh (run INSIDE the guest, unprivileged, NoDrop loaded, 2026-11-22; M1, P2 and P4 approved by the operator in chat).
+# P2 coverage (RQ-C): SPFuzz++ vs AFL++QEMU, 1800 s, readelf / gzip / cert-basic x 3 replicates.
+# P4 blind floor (RQ-D): SPFuzz++ variant A3 (full-trace only as released: its single cell never changes, so it keeps no new
+# inputs = effectively blind, with identical machinery and NoDrop tracing), readelf 1800 s x 3, interleaved with readelf P2.
+# Every P2/P4 run loads exec_sampler.so: every Nth executed input saved (readelf, cert-basic N=500; gzip N=1000), cap 1000 MB per run.
+# One run at a time on CPU 1; order rotated per replicate. Afterwards M1 (if prepared) and the coverage replay (cov2.sh).
+H=$HOME/spfuzz-research; cd $H
+AQ=$H/worktrees/AFLplusplus-4.10c/afl-fuzz; COMMIT=775861ea94d00672c9e868db329073afd699b994
+BASE=configs/readelf-original-smoke-r1.json; LOG=$H/results/p2.log; SO=$H/bin/exec_sampler.so
+FREE() { df -m $H | awk 'NR==2{print $4}'; }
+echo "P2 start $(date -u +%FT%TZ) kernel $(uname -r) sampler $(sha256sum $SO | cut -c1-16) free_mb $(FREE)" >> $LOG
+for r in 1 2 3; do
+  for t in readelf gzip cert-basic; do
+    case $t in
+      readelf) A='["-a", "@@"]'; Q=$H/targets/readelf-q/readelf; N=500
+               case $r in 1) ORDER="spc qemu blind";; 2) ORDER="qemu blind spc";; *) ORDER="blind spc qemu";; esac;;
+      gzip) A='["-c", "-k", "-d", "@@"]'; Q=$H/targets/gzip-q/gzip; N=1000;;
+      cert-basic) A='["@@"]'; Q=$H/targets/cert-basic-q/cert-basic; N=500;;
+    esac
+    if [ $t != readelf ]; then if [ $((r % 2)) = 1 ]; then ORDER="spc qemu"; else ORDER="qemu spc"; fi; fi
+    for f in $ORDER; do
+      COMMON="--replicate $r --seconds 1800 --benchmark $t --seeds $H/targets/$t/seeds --sampler $SO --sample-every $N --sample-max-mb 1000"
+      case $f in
+        spc) id=p2-$t-spc-r$r
+             python3 scripts/derive_config.py $BASE $id $COMMON --duration-approval P2-coverage-2026-11-22 --argv-json "$A" --target $H/targets/$t/toTest --question P2-coverage > /dev/null;;
+        qemu) id=p2-$t-qemu-r$r
+             python3 scripts/derive_config.py $BASE $id $COMMON --duration-approval P2-coverage-2026-11-22 --argv-json "$A" --target $Q --fuzzer $AQ --implementation AFL++QEMU --fuzzer-commit $COMMIT --question P2-coverage > /dev/null;;
+        blind) id=p4-$t-blind-r$r
+             python3 scripts/derive_config.py $BASE $id $COMMON --duration-approval P4-blind-2026-11-22 --argv-json "$A" --target $H/targets/$t/toTest --variant A3 --question P4-blind > /dev/null;;
+      esac
+      if [ $? != 0 ]; then echo "CONFIG_FAIL $id" >> $LOG; continue; fi
+      python3 scripts/experiments/run.py configs/$id.json > results/$id.runner.txt 2>&1
+      echo "RUN $id exit $? $(date -u +%H:%M:%S) samples $(ls results/raw/$id/samples 2>/dev/null | wc -l) free_mb $(FREE)" >> $LOG
+    done
+  done
+done
+echo "P2_P4_FUZZING_DONE $(date -u +%FT%TZ)" >> $LOG
+if [ -x $H/worktrees/aflpp-m18/afl-fuzz ] && [ -x $H/worktrees/aflpp-m18/afl-qemu-trace ]; then bash scripts/m1.sh; else echo "M1_SKIPPED not prepared" >> $LOG; fi
+bash scripts/cov2.sh
+echo "P2_ALL_DONE $(date -u +%FT%TZ)" >> $LOG
+ZZEOF
+cat > scripts/m1.sh <<'ZZEOF'
+#!/bin/bash
+# m1.sh (run INSIDE the guest, unprivileged, 2026-11-22): M1 map-size check. Vanilla AFL++ 4.10c -Q with a 2^18 map
+# (afl-qemu-trace built with MAP_SIZE_POW2 18, AFL_MAP_SIZE=262144; same afl-fuzz binary as P1), readelf, 600 s x 3,
+# otherwise identical to P1 (no sampler). Compare with P1 AFL++QEMU (2^16 map) and P1 SPFuzz++ (2^18 map).
+H=$HOME/spfuzz-research; cd $H
+MQ=$H/worktrees/aflpp-m18/afl-fuzz; COMMIT=775861ea94d00672c9e868db329073afd699b994
+BASE=configs/readelf-original-smoke-r1.json; LOG=$H/results/p2.log
+echo "M1 start $(date -u +%FT%TZ) trace $(sha256sum $H/worktrees/aflpp-m18/afl-qemu-trace | cut -c1-16)" >> $LOG
+for r in 1 2 3; do
+  id=m1-readelf-qemu18-r$r
+  python3 scripts/derive_config.py $BASE $id --replicate $r --seconds 600 --duration-approval M1-mapsize-2026-11-22 --benchmark readelf --seeds $H/targets/readelf/seeds --argv-json '["-a", "@@"]' --target $H/targets/readelf-q/readelf --fuzzer $MQ --implementation AFL++QEMU --fuzzer-commit $COMMIT --map-size 262144 --question M1-mapsize > /dev/null || { echo "CONFIG_FAIL $id" >> $LOG; continue; }
+  python3 scripts/experiments/run.py configs/$id.json > results/$id.runner.txt 2>&1
+  echo "RUN $id exit $? $(date -u +%H:%M:%S) $(grep -a -m 1 -o 'Target map size: [0-9]*' results/raw/$id/console.log)" >> $LOG
+done
+python3 scripts/analysis/p1_speed.py results/raw m1- --output results/m1-speed.json >> $LOG 2>&1
+echo "M1_DONE $(date -u +%FT%TZ)" >> $LOG
+ZZEOF
+cat > scripts/cov2.sh <<'ZZEOF'
+#!/bin/bash
+# cov2.sh (run INSIDE the guest, unprivileged, no fuzzing, 2026-11-22): gcov replay of every P2/P4 run twice: its retained queue
+# (label q-<id>) and its executed-input sample (label s-<id>), plus each seed corpus; then cov_summary (queue, sample, union).
+H=$HOME/spfuzz-research; cd $H; R=$H/results/raw; O=$H/results/coverage; LOG=$H/results/cov2.log
+. $H/scripts/covargs.sh
+echo "COV2 start $(date -u +%FT%TZ) replay $(sha256sum scripts/analysis/gcov_replay.py | cut -c1-16)" >> $LOG
+for t in readelf gzip cert-basic; do
+  RUNS="--run SEEDS-$t=$H/targets/$t/seeds"
+  for d in $R/p2-$t-* $R/p4-$t-*; do
+    [ -f $d/manifest.json ] || continue
+    id=$(basename $d); RUNS="$RUNS --run q-$id=$d/afl/default/queue --run s-$id=$d/samples"
+  done
+  covargs $t
+  python3 scripts/analysis/gcov_replay.py "${CA[@]}" --out $O/p2-cov-$t $RUNS > $O/p2-cov-$t.txt 2>&1
+  echo "REPLAY $t exit $? $(date -u +%H:%M:%S)" >> $LOG
+done
+python3 scripts/analysis/cov_summary.py $R $O/p2-cov-readelf $O/p2-cov-gzip $O/p2-cov-cert-basic --output $O/p2-cov-summary.json >> $LOG 2>&1
+echo "COV2_DONE $(date -u +%FT%TZ)" >> $LOG
+ZZEOF
+clear; sha256sum scripts/experiments/run.py.v9-79e42b65 scripts/derive_config.py.v5-2c2d42ec scripts/analysis/gcov_replay.py.v2-a774ebb7 scripts/experiments/run.py scripts/derive_config.py scripts/analysis/gcov_replay.py scripts/analysis/cov_summary.py scripts/exec_sampler.c scripts/covargs.sh scripts/cov1.sh scripts/smoke2.sh scripts/p2.sh scripts/m1.sh scripts/cov2.sh | cut -c1-16 | tr '\n' ' '; echo
+cc -O2 -shared -fPIC -o bin/exec_sampler.so scripts/exec_sampler.c && sha256sum bin/exec_sampler.so | cut -c1-16; nm -D bin/exec_sampler.so | grep -c afl_custom
+mkdir -p worktrees/aflpp-m18 && cp -n worktrees/AFLplusplus-4.10c/afl-fuzz worktrees/aflpp-m18/afl-fuzz && sha256sum worktrees/AFLplusplus-4.10c/afl-fuzz worktrees/aflpp-m18/afl-fuzz | cut -c1-16 | tr '\n' ' '; echo
+python3 -c "import json,sys; sys.path.insert(0,'scripts/experiments'); import run; print(sorted(run.APPROVED_DURATIONS))"

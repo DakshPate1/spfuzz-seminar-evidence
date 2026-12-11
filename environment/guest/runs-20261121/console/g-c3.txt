@@ -1,0 +1,1 @@
+clear; cat results/p1.log; python3 scripts/analysis/p1_speed.py results/raw p1- 2>&1 | cut -c1-150

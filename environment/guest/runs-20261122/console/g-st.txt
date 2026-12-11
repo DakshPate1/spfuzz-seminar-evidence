@@ -1,0 +1,1 @@
+clear; cd ~/spfuzz-research; uname -r; lsmod | grep -c nodrop; df -m . | tail -n 1; du -sm results/raw | cut -f1; ls results/raw | grep -c "^p1-"; mount | grep -c /mnt/iso; ps -e | grep -c afl-fuzz

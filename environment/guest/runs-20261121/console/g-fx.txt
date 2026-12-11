@@ -1,0 +1,6 @@
+clear
+sed -i "s/flags = \['-i'\] if fmt == 'intermediate'/flags = ['-i', '-b'] if fmt == 'intermediate'/" scripts/analysis/gcov_replay.py
+sha256sum scripts/analysis/gcov_replay.py | cut -c1-16
+mv results/bench1/v2-intermediate results/bench1/v2-intermediate.failed-no-b
+python3 scripts/analysis/gcov_replay.py --cov-binary cov/readelf-src/binutils/readelf --gcno-dir cov/readelf-src/binutils --gcov-format intermediate --out results/bench1/v2-intermediate --run SEEDS=$HOME/spfuzz-research/targets/readelf/seeds --run b1=$HOME/spfuzz-research/results/raw/pilot1-base-r1/afl/default/queue 2>&1 | cut -c1-90
+python3 scripts/analysis/compare_cov.py results/coverage/pilot-all-cov/coverage.json results/bench1/v2-text/coverage.json results/bench1/v2-intermediate/coverage.json

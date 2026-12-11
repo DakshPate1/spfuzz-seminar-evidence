@@ -1,0 +1,1 @@
+clear; wc -l results/raw/p1-*/metrics.jsonl; ps -eo pid,pcpu,comm | grep -E "afl-fuzz|toTest" | head -n 4; tail -n 1 results/raw/p1-readelf-spc-r1/afl/default/plot_data

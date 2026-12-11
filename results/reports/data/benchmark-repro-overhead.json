@@ -1,0 +1,104 @@
+{
+  "stage": "Sampler-overhead check (no fuzzing): exec/s over the first 600 s, P1 (no sampler) vs P2 (exec_sampler.so loaded)",
+  "label": "NEW MEASUREMENT",
+  "tool": "scripts/analysis/sampler_overhead.py (56d4739cbce1690e), guest output results/overhead-20261122.{json,txt}",
+  "source": "console screenshot 2026-11-22T16:1xZ; values listed in replicate order r1, r2, r3",
+  "cells": {
+    "cert-basic AFL++QEMU": {
+      "no_sampler_P1": [
+        861.6,
+        960.7,
+        950.7
+      ],
+      "sampler_P2": [
+        981.3,
+        984.1,
+        965.5
+      ],
+      "median_no": 950.7,
+      "median_yes": 981.3,
+      "ratio_sampler_over_no": 1.03
+    },
+    "cert-basic SPFuzz++": {
+      "no_sampler_P1": [
+        631.6,
+        467.0,
+        481.1
+      ],
+      "sampler_P2": [
+        577.0,
+        740.5,
+        687.3
+      ],
+      "median_no": 481.1,
+      "median_yes": 687.3,
+      "ratio_sampler_over_no": 1.43
+    },
+    "gzip AFL++QEMU": {
+      "no_sampler_P1": [
+        921.9,
+        1443.4,
+        682.5
+      ],
+      "sampler_P2": [
+        1026.4,
+        1080.4,
+        969.8
+      ],
+      "median_no": 921.9,
+      "median_yes": 1026.4,
+      "ratio_sampler_over_no": 1.11
+    },
+    "gzip SPFuzz++": {
+      "no_sampler_P1": [
+        181.6,
+        178.7,
+        214.1
+      ],
+      "sampler_P2": [
+        225.0,
+        192.2,
+        230.8
+      ],
+      "median_no": 181.6,
+      "median_yes": 225.0,
+      "ratio_sampler_over_no": 1.24
+    },
+    "readelf AFL++QEMU": {
+      "no_sampler_P1": [
+        892.8,
+        769.9,
+        731.0
+      ],
+      "sampler_P2": [
+        793.4,
+        447.4,
+        834.8
+      ],
+      "median_no": 769.9,
+      "median_yes": 793.4,
+      "ratio_sampler_over_no": 1.03
+    },
+    "readelf SPFuzz++": {
+      "no_sampler_P1": [
+        312.9,
+        427.3,
+        186.0
+      ],
+      "sampler_P2": [
+        276.6,
+        265.4,
+        247.9
+      ],
+      "median_no": 312.9,
+      "median_yes": 265.4,
+      "ratio_sampler_over_no": 0.85
+    }
+  },
+  "SPFuzz++/A3 with sampler (P4, no P1 counterpart)": [
+    733.3,
+    712.2,
+    717.2
+  ],
+  "reading": "No systematic slowdown from the sampler: ratios 0.85-1.43, five of six >= 1.03; the one drop (readelf SPFuzz++ 0.85) lies within P1's own spread (186-427 exec/s). Same-session ordering and run-to-run variance dominate. P2/P4 coverage results are not attributable to sampler overhead. p2-readelf-qemu-r2 was already slow in its first 600 s (447 exec/s)."
+}

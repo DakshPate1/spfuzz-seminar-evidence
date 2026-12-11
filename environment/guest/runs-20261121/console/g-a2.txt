@@ -1,0 +1,1 @@
+clear; head -n 22 ~/spfuzz-research/results/aflpp1/aflpp1.txt | cut -c1-150

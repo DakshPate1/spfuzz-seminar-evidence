@@ -1,0 +1,1 @@
+clear; grep -E "RUN|DONE|FAIL" results/p1.log | grep -v "exit 0" ; grep -c "exit 0" results/p1.log; grep -E "^p1" results/p1.log | head -n 9 | cut -c1-130

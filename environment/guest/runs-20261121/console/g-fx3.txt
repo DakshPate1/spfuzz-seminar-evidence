@@ -1,0 +1,21 @@
+clear
+cd ~/spfuzz-research
+cp -n scripts/experiments/run.py scripts/experiments/run.py.v9a-6d2101bf
+python3 - <<'PY'
+from pathlib import Path
+p = Path('scripts/experiments/run.py'); s = p.read_text()
+a = "        for key in ('snapshot', 'image_sha256', 'kernel', 'nodrop_sha256', 'fuzzer_commit'):\n"
+assert s.count(a) == 1
+s = s.replace(a, "        for key in attested_keys(c):\n")
+b = "def preflight(c):\n"
+s = s.replace(b, '''def attested_keys(c):
+    """The guest attestation describes the SPC fuzzer; the AFL++QEMU baseline is identified by its pinned commit and hashes instead."""
+    keys = ('snapshot', 'image_sha256', 'kernel', 'nodrop_sha256')
+    return keys if c['implementation'] == 'AFL++QEMU' else keys + ('fuzzer_commit',)
+
+
+''' + b, 1)
+p.write_text(s)
+PY
+sha256sum scripts/experiments/run.py | cut -c1-16
+for id in p1dry-spc p1dry-qemu; do python3 scripts/experiments/run.py configs/$id.json --dry-run | python3 -c "import json,sys; r=json.load(sys.stdin); print(r['status'], r['blockers'], ' '.join(r['argv'][3:6]))"; done

@@ -1,0 +1,6 @@
+clear
+H=$HOME/spfuzz-research
+sha256sum $H/scripts/analysis/gcov_replay.py | cut -c1-16
+mv $H/results/bench1/v2-intermediate $H/results/bench1/v2-intermediate.failed-relative-path
+python3 $H/scripts/analysis/gcov_replay.py --cov-binary $H/cov/readelf-src/binutils/readelf --gcno-dir $H/cov/readelf-src/binutils --gcov-format intermediate --out $H/results/bench1/v2-intermediate --run SEEDS=$H/targets/readelf/seeds --run b1=$H/results/raw/pilot1-base-r1/afl/default/queue 2>&1 | cut -c1-90
+python3 $H/scripts/analysis/compare_cov.py $H/results/coverage/pilot-all-cov/coverage.json $H/results/bench1/v2-text/coverage.json $H/results/bench1/v2-intermediate/coverage.json

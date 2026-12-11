@@ -1,0 +1,1 @@
+clear; nohup bash -c "bash scripts/cov1.sh; bash scripts/p2.sh" > results/chain2.nohup 2>&1 &

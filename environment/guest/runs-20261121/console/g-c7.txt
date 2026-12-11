@@ -1,0 +1,1 @@
+clear; grep -E "RUN|DONE|FAIL" results/p1.log | tail -n 4; grep -c RUN results/p1.log; grep -E "^p1|RATIO" results/p1.log | cut -c1-130 | head -n 30

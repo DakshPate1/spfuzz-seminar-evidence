@@ -1,0 +1,7 @@
+forkserver-sys.expected-archived.h is include/forkserver-sys.h from SPFuzz++ (Xiao et al.), as found in the authors'
+archived artifact (DOI 10.5281/zenodo.15209966; source also at https://github.com/Nova-xiao/SPFuzz). SPFuzz++ is
+distributed under the Apache License 2.0; a copy is in LICENSE-Apache-2.0.
+
+forkserver-sys.ablation.h is a modified version of that file, made for this study: it adds compile-time switches
+(GRAMS_N, SPC_USE_WINDOW, SPC_USE_FULL) whose defaults reproduce the released behaviour. ablation.diff lists every change.
+These three files are not covered by this repository's MIT or CC BY licences.

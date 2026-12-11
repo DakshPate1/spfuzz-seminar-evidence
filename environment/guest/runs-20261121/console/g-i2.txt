@@ -1,0 +1,1 @@
+clear; W=results/bench1/v2-intermediate/SEEDS/gcov-work/obj-readelf; ls $W | grep -c gcov; head -c 600 $W/readelf.c.gcov; echo; grep -c . $W/readelf.c.gcov; grep -m3 -n branch $W/readelf.c.gcov

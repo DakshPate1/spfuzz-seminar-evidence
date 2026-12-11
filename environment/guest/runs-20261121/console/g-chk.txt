@@ -1,0 +1,1 @@
+clear; cat results/p1.log; ls results/raw | grep -c "^p1-"; tail -c 300 results/raw/p1-readelf-spc-r1/console-tail.log | tr -cd "[:print:]\n" | tail -n 3

@@ -1,0 +1,1 @@
+clear; du -sm results/raw/p1-* | sort -k2 | tr "\n" " " | sed "s#results/raw/p1-##g"; echo; grep disk_reserve configs/readelf-original-smoke-r1.json

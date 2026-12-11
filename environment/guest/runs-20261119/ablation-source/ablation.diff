@@ -1,0 +1,52 @@
+--- environment/guest/runs-20261119/ablation-source/forkserver-sys.expected-archived.h	2026-11-19 23:25:14.653336553 +0100
++++ environment/guest/runs-20261119/ablation-source/forkserver-sys.ablation.h	2026-11-19 23:25:14.656285006 +0100
+@@ -73,7 +73,22 @@
+  * Syscall Information Collection *
+  *************************/
+ // the n-grams length(aka, n)*2, note only even number supported 
++#ifndef GRAMS_N
+ #define GRAMS_N 128
++#endif
++
++/* AFL-SYS ablation switches (seminar working copy). Defaults reproduce the released behaviour exactly.
++ * SPC_USE_WINDOW: 1 = the sliding-window hash increments the bitmap (released), 0 = it does not.
++ * SPC_USE_FULL:   1 = full-trace hash, index masked with MAP_SIZE (released; a power of two, so only bit
++ *                     MAP_SIZE survives and the index is 0 or MAP_SIZE),
++ *                 2 = same hash masked with MAP_SIZE-1 (CORRECTION, not released behaviour), 0 = no full-trace increment.
++ * Only the bitmap writes are switched; all other computation (including total_length) is unchanged. */
++#ifndef SPC_USE_WINDOW
++#define SPC_USE_WINDOW 1
++#endif
++#ifndef SPC_USE_FULL
++#define SPC_USE_FULL 1
++#endif
+ #define MSG_BUFFER_SIZE 640+1+1+1
+ #define NGRAM_BUFFER_SIZE 6400+2
+ #define MAX_EVENTS 1000
+@@ -190,7 +205,9 @@
+ 
+ 
+       // grams experiment
++#if SPC_USE_WINDOW
+       afl_area_ptr[cur_loc]++;
++#endif
+       last_record_index = current_index;
+     }
+   }
+@@ -269,9 +286,16 @@
+   u32 all_grams_hash = hash64(grams_in_one, total_length, HASH_CONST);
+   LOGWRITE("all grams hash is: %lld", all_grams_hash);
+   
++#if SPC_USE_FULL == 1
+   all_grams_hash &= MAP_SIZE;
+   // grams experiment
+   afl_area_ptr[all_grams_hash]++;
++#elif SPC_USE_FULL == 2
++  all_grams_hash &= MAP_SIZE - 1;
++  afl_area_ptr[all_grams_hash]++;
++#else
++  (void)all_grams_hash;
++#endif
+ 
+ 
+   // all ends.

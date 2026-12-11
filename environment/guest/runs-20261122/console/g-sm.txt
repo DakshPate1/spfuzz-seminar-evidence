@@ -1,0 +1,1 @@
+clear; bash scripts/smoke2.sh; cat results/smoke2.log

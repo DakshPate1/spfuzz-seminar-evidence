@@ -1,0 +1,1 @@
+clear; cd ~/spfuzz-research; sha256sum scripts/p1.sh | cut -c1-16; nohup bash scripts/p1.sh > results/p1.nohup 2>&1 &

@@ -1,0 +1,1 @@
+clear; bash scripts/bench1.sh; tail -n 22 results/bench1/bench1.txt

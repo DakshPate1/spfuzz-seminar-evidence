@@ -1,0 +1,7 @@
+Copyright (c) 2026 Daksh Patel
+
+The data (results/), screenshots and console transcripts (environment/), and documentation (docs/, README.md)
+in this repository are licensed under the Creative Commons Attribution 4.0 International License (CC BY 4.0).
+Full text: https://creativecommons.org/licenses/by/4.0/legalcode
+
+Third-party files keep their own licences; see environment/guest/runs-20261119/ablation-source/NOTICE.
